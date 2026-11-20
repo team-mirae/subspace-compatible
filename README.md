@@ -1,0 +1,47 @@
+<!-- SPDX-License-Identifier: BSD-2-Clause -->
+# subspace-compatible
+
+Formal interface and API contract for **subspace**, a clean-room mesh VPN (WireGuard with a
+post-quantum PSK layer, internal PKI, tranche-based trust zones, hardware-key sign-in,
+identity-based SSH, tranche-scoped relays, and an inbound gate).
+
+The purpose of this repository: anyone (human or agent) with no other context can implement any
+one of the three components from these documents alone, and it interoperates with the real
+implementations of the other two at the same version.
+
+| Component | Upstream binary | Role |
+|---|---|---|
+| **client** | `subspace` | Node daemon + CLI on every mesh node |
+| **coordinator** | `hyperspace` | Control server (node API, web sign-in, CA, network maps) + admin CLI |
+| **relay** | `relay` | Tranche-scoped encrypted packet relay for NAT traversal |
+
+`zeropoint` (the inbound gate) is a fourth upstream binary; this contract covers only the
+interfaces the client and coordinator must provide to it.
+
+## Versions
+
+Each release has a self-contained directory. Documents are never edited to describe a different
+release; a new release gets a new directory, with its changes summarized in its `README.md`.
+
+| Version | Status | Source commit | Directory |
+|---|---|---|---|
+| v0.2.1 | Released (signed manifest, 2026-11-20) — **latest** | `0193685` | [`versions/v0.2.1/`](versions/v0.2.1/) |
+| v0.2.0 | Released (signed manifest, 2026-11-20) | `48b692a` | [`versions/v0.2.0/`](versions/v0.2.0/) |
+
+Earlier releases (v0.1.0 – v0.1.4) predate relays and are not specified here; where v0.2.0
+behaves differently toward peers running them, the v0.2.0 documents say so.
+
+## Conventions
+
+- **MUST / MUST NOT / SHOULD / SHOULD NOT / MAY** are used as in RFC 2119 / RFC 8174, and each
+  requirement names the component it binds.
+- Sections marked *(informative)* describe how the upstream implementation happens to work and
+  are not required for interoperability.
+- **Interop note:** marks actual upstream behavior — including quirks and bugs — that a
+  compatible implementation must match or tolerate.
+- Source citations (`path/file.go:LINE`) refer to the upstream tree at the commit listed for that
+  version.
+
+## License
+
+BSD 2-Clause. Copyright (c) 2026, Mirae Research. See [`LICENSE`](LICENSE).

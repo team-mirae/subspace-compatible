@@ -1,0 +1,392 @@
+<!-- SPDX-License-Identifier: BSD-2-Clause -->
+
+# 10. Signed releases and client self-update
+
+Release: **v0.2.1** (snapshot `0193685`). Citations are `path:LINE` relative to the snapshot root.
+
+A release is a **manifest** listing, per platform, the `subspace` client binary's SHA-256 and size. The manifest is
+signed twice over its exact bytes:
+
+- **Ed25519**, and
+- **ML-DSA-65** (FIPS 204).
+
+Both public keys are compiled into the client. The coordinator stores and serves releases but **cannot sign**
+them. Clients, the coordinator and the release tool all require **both** signatures. Source: `core/release/release.go:1-9`.
+
+---
+
+## 1. Manifest (normative)
+
+### 1.1 JSON schema
+
+`release.Manifest` (`core/release/release.go:28-42`):
+
+| JSON | Type | Meaning |
+|---|---|---|
+| `version` | string | `vX.Y.Z`, matching `^v(\d+)\.(\d+)\.(\d+)$` (ASCII digits) |
+| `created` | time | RFC 3339. v0.2.1's tool writes UTC truncated to whole seconds, e.g. `2026-11-20T03:04:05Z`. |
+| `files` | array of File | one entry per platform binary |
+
+`release.File`:
+
+| JSON | Type | Meaning |
+|---|---|---|
+| `os` | string | Go `GOOS` (`darwin`, `linux`) |
+| `arch` | string | Go `GOARCH` (`amd64`, `arm64`) |
+| `name` | string | binary name; always `subspace` in v0.2.1 |
+| `sha256` | string | 64 **lowercase** hex digits |
+| `size` | int64 | size in bytes, > 0 |
+
+Unknown fields are ignored when the manifest is parsed (`encoding/json`, no `DisallowUnknownFields`).
+
+### 1.2 Bytes that are signed
+
+- The signatures cover the **exact bytes** of `manifest.json`. There is no canonicalization: verifiers MUST
+  verify over the received bytes and parse only after both signatures pass.
+- The manifest MUST be 1–4096 bytes (`MaxManifest = 4096`, the AWS KMS `RAW` message limit;
+  `core/release/release.go:58-59`).
+
+v0.2.1's `releasetool manifest` writes the manifest as follows (`scripts/releasetool/main.go:54-92`):
+
+- Encoding is Go `json.Marshal` output: compact, no whitespace, no trailing newline. Field order is as in the tables
+  above.
+- `files` are in directory-name order (`os.ReadDir` sorts). Only directories named `<os>-<arch>` that contain a
+  `subspace` file are included.
+
+The actual signed v0.2.1 manifest (exact bytes, no trailing newline):
+
+```json
+{"version":"v0.2.1","created":"2026-11-20T12:21:12Z","files":[{"os":"darwin","arch":"arm64","name":"subspace","sha256":"4419129288dfc39978ffb52eb5e86fbe7f13df59400273d508d6377349bf13cf","size":7924738},{"os":"linux","arch":"amd64","name":"subspace","sha256":"1ae4f554a06feee80edeadc4460363591c977982ed6d0453b1623795d16470c7","size":8528032},{"os":"linux","arch":"arm64","name":"subspace","sha256":"190a75e463d9452b7581e936cd39dd86fe3733c4e6e088ba11f0b36aafc67a55","size":7864480}]}
+```
+
+### 1.3 Signed bundle
+
+`release.Signed` (`core/release/release.go:44-49`) is how a manifest and its signatures travel together. Each field
+is a JSON string holding standard base64 with padding (`[]byte`):
+
+| JSON | Content |
+|---|---|
+| `manifest` | the manifest bytes |
+| `sig_ed25519` | 64-byte Ed25519 signature |
+| `sig_mldsa65` | 3309-byte ML-DSA-65 signature |
+
+On disk (in the release directory and on the coordinator), the same data is stored as three raw binary files:
+
+- `manifest.json`
+- `manifest.sig.ed25519`
+- `manifest.sig.mldsa65`
+
+---
+
+## 2. Signature algorithms and compiled-in keys (normative)
+
+| Scheme | Mode | KMS signing algorithm (`MessageType=RAW`) |
+|---|---|---|
+| Ed25519 | pure Ed25519 (RFC 8032), no prehash | `ED25519_SHA_512` |
+| ML-DSA-65 | pure ML-DSA (FIPS 204), **empty context string**, no prehash | `ML_DSA_SHAKE_256` |
+
+Source: `scripts/publish.sh:30-35`, `core/release/release_test.go:114-147`.
+
+The production keys are compiled in as SubjectPublicKeyInfo DER, in base64 (`core/release/keys.go:16-19`). Each was
+generated in, and is held by, AWS KMS, under the key aliases `alias/subspace-release-ed25519` and
+`alias/subspace-release-mldsa65`.
+
+**Ed25519**: SPKI is 44 bytes; SHA-256(SPKI) = `536662d2ff94803cbb794d772a334aa28c4a6729caac465839a173c12b9bb45d`.
+
+```
+MCowBQYDK2VwAyEAUv0hweEH7e+QkQSNk8b7ZR5haLiRCEv3GfI4WA4tV0o=
+```
+
+The raw 32-byte key is `52fd21c1e107edef9091048d93c6fb651e6168b891084bf719f238580e2d574a`.
+
+**ML-DSA-65**: SPKI is 1974 bytes, algorithm OID 2.16.840.1.101.3.4.3.18, 1952-byte public key;
+SHA-256(SPKI) = `969bfb3ac35b9d726cfe1d2ff8ad433fc9d7f6fb6776451c22f984ee5841d50d`.
+
+```
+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
+```
+
+**Interop vector:** `core/release/testdata/kms_interop.json` holds a message plus Ed25519 and ML-DSA signatures
+produced by the production KMS keys. The message is the 46-byte JSON `{"version":"v0.0.0","note":"kms interop test"}`.
+Both signatures MUST verify with the keys above; a verifier that rejects them is not compatible.
+
+**Test keys (informative):** a test build may replace the keys with
+`-ldflags "-X github.com/team-mirae/subspace/core/release.testKeys=<base64 of JSON {"ed25519":<b64 SPKI>,"mldsa65":<b64 SPKI>}>"`
+(`core/release/release.go:67-84`). Production binaries leave `testKeys` empty.
+
+---
+
+## 3. Verification rules (normative)
+
+`release.Verify(signed, keys)` (`core/release/release.go:86-120`). Every party that accepts a release (client
+daemon, client CLI, coordinator publish/offer/serve, `releasetool verify`) MUST apply all of the following:
+
+1. If `len(manifest)` is 0 or > 4096, reject (`release: malformed manifest`).
+2. Parse both keys as SPKI DER. The Ed25519 key MUST be Ed25519, and the ML-DSA key MUST be ML-DSA-65.
+3. Compute **both** verifications, with no short-circuit. If either fails, reject (`release: signature verification
+   failed`). Ed25519 and ML-DSA-65 MUST both pass; one alone is never sufficient.
+4. Parse the JSON. On error, reject.
+5. `version` MUST match `^v\d+\.\d+\.\d+$`.
+6. Every file MUST have all of the following, else reject:
+   - non-empty `os`, `arch` and `name`,
+   - `len(sha256) == 64`,
+   - `size > 0`,
+   - no `/`, `\` or `.` in `os+arch+name`.
+
+   An empty `files` list passes `Verify`, but the coordinator refuses to publish it (§5).
+
+**Binary check** (`File.Check`, `core/release/release.go:132-143`): read at most `size+1` bytes. The byte count MUST
+equal `size`, and the lowercase hex SHA-256 MUST equal `sha256` (exact string compare).
+
+**Interop note:** the hash comparison is a case-sensitive string compare. A manifest with uppercase hex passes
+`Verify` (length 64) but never matches any binary.
+
+**Test vector:** [`vectors/release/`](vectors/release/) holds the real signed v0.2.1 manifest and
+both raw signatures (`manifest.sig.ed25519`, 64 bytes; `manifest.sig.mldsa65`, 3309 bytes). With
+the compiled-in keys of §2 both MUST verify. This was checked with upstream `release.Verify`,
+which also rejects the bundle after a single bit of the ML-DSA signature is flipped.
+
+**Platform lookup** (`Manifest.Find`): first entry with `name == "subspace"`, `os == runtime.GOOS` and
+`arch == runtime.GOARCH`.
+
+### 3.1 Version comparison
+
+`release.Compare(a, b)` (`core/release/release.go:145-182`):
+
+- A string that is not `vX.Y.Z` (e.g. `dev`, `v0.1.4-dirty`) sorts **below** every valid version. Two invalid
+  strings compare equal.
+- Valid versions compare numerically, component by component.
+
+Vectors (`core/release/release_test.go:100-112`):
+
+| a | b | Compare |
+|---|---|---|
+| v0.1.4 | v0.1.5 | −1 |
+| v0.1.10 | v0.1.9 | 1 |
+| v1.0.0 | v1.0.0 | 0 |
+| dev | v0.0.1 | −1 |
+| v0.1.4-dirty | v0.1.4 | −1 |
+| v2.0.0 | v10.0.0 | −1 |
+
+---
+
+## 4. Node endpoints (normative)
+
+Both are registered with node mTLS auth (`server/coord/nodeapi.go:35-37`). Unlike most node endpoints, **neither
+checks `strict` identity**: any node whose certificate is current may fetch, including a node awaiting renewal, and
+including relay nodes.
+
+### 4.1 `POST /api/v1/node/release`
+
+- **Request body:** ignored. The client sends `{}`.
+- **Processing:** the coordinator reads `<ReleaseDir>/current`, loads that version's three files and runs
+  `release.Verify` on **every** request (`server/coord/release.go:156-176`, `server/coord/release.go:212-225`).
+
+| Status | Body |
+|---|---|
+| 200 | `{"signed":{"manifest":"<b64>","sig_ed25519":"<b64>","sig_mldsa65":"<b64>"}}` (`api.ReleaseResponse`, `core/api/api.go:529-533`) |
+| 401 | node auth errors |
+| 404 | `{"error":"no release published"}`: no `current` file |
+| 500 | `{"error":"the published release doesn't verify"}`: any other failure (bad `current`, missing files, verification failure) |
+
+### 4.2 `GET /api/v1/node/release/{version}/{platform}/{name}`
+
+Source: `server/coord/release.go:227-248`.
+
+The path segments:
+
+- `version` MUST match `vX.Y.Z`.
+- `platform` MUST match `^[a-z0-9]+-[a-z0-9]+$` and has the form `<os>-<arch>`.
+- `name` MUST be exactly `subspace`.
+
+The coordinator serves `<ReleaseDir>/<version>/<platform>/subspace` for **any** published version, not only the
+current one. It serves the file with Go `http.ServeContent`, so these work:
+
+- `Range`,
+- `If-Modified-Since` and `Last-Modified`,
+- `Content-Length`,
+- `HEAD`, because Go's `GET` pattern also matches HEAD.
+
+| Status | Body |
+|---|---|
+| 200 / 206 | `Content-Type: application/octet-stream`, the binary |
+| 401 | node auth errors (JSON) |
+| 404 | `{"error":"no such release file"}`: bad segment, missing file, or not a regular file |
+
+---
+
+## 5. Coordinator release store and `release publish`
+
+Source: `server/coord/release.go:20-210`, `server/hostctl/commands.go:620-660`.
+
+### 5.1 Layout
+
+`ReleaseDir = <data>/releases` (`server/cmd/hyperspace/main.go:243`):
+
+```
+<ReleaseDir>/current                      "vX.Y.Z\n" (whitespace-trimmed when read)
+<ReleaseDir>/<vX.Y.Z>/manifest.json
+<ReleaseDir>/<vX.Y.Z>/manifest.sig.ed25519
+<ReleaseDir>/<vX.Y.Z>/manifest.sig.mldsa65
+<ReleaseDir>/<vX.Y.Z>/<os>-<arch>/subspace
+```
+
+### 5.2 `hyperspace release publish <dir>`
+
+The coordinator MUST NOT offer a release that fails any of these steps:
+
+1. Read the three manifest files from `<dir>` and run `release.Verify` with the compiled-in keys.
+2. Reject if `files` is empty (`release lists no files`).
+3. Check every `<dir>/<os>-<arch>/<name>` with `File.Check`.
+4. Copy the manifest files and the listed binaries only into `<ReleaseDir>/<version>.tmp`, each with
+   `O_EXCL`, mode 0644.
+5. **Re-check every copied binary.**
+6. Replace `<ReleaseDir>/<version>` by renaming.
+7. Write `current` atomically (tmp + rename).
+
+On success it prints `published <version> (<os>/<arch>, …); nodes are now offered it`.
+
+### 5.3 Other commands
+
+- `hyperspace release offer <version>`: re-verifies the stored manifest and points `current` at it. This can
+  "roll back" the offer, but clients never install a lower version (§6).
+- `hyperspace release list`: prints the versions newest first and marks the current one.
+
+---
+
+## 6. Client update flow
+
+There is **no automatic update** in v0.2.1. Updates happen only when a user runs `subspace update`.
+
+### 6.1 Daemon side: socket command `release`
+
+The CLI sends `{"cmd":"release","name":"check"}` (manifest only) or `{"cmd":"release"}` (manifest plus staged
+binary). The daemon extends its socket deadline to `LongCallTimeout = 6 min` for this command
+(`client/daemon/socket.go:54-56`, `client/daemon/socket.go:99-104`).
+
+`FetchRelease` (`client/daemon/update.go:31-92`):
+
+1. Needs the tunnel session. If there is none, the error is `the tunnel is down (subspace up)`.
+2. Loads the keys with `release.Trusted()`.
+3. Uses a 5-min context.
+4. Fetches with `POST /api/v1/node/release`.
+5. Runs `release.Verify`.
+6. If `check`, returns `{"running":<core.Version>,"offered":<m.version>,"signed":{…}}`.
+7. Otherwise finds the file for `runtime.GOOS/GOARCH` (error `release <v> has no build for <os>/<arch>`).
+8. Downloads `GET …/release/<v>/<os>-<arch>/subspace` into `<StateDir>/update/subspace-<v>.part`:
+   - directory mode 0700, file mode 0700,
+   - at most `maxBinary = 256 MiB`,
+   - a non-200 response is an error.
+9. Runs `File.Check`, then renames to `<StateDir>/update/subspace-<v>`.
+10. Returns `staged` = that path.
+
+`ReleaseInfo` JSON (`client/daemon/update.go:20-26`):
+
+| JSON | Type | Encoding |
+|---|---|---|
+| `running` | string | |
+| `offered` | string | |
+| `signed` | Signed | omitempty |
+| `staged` | string | omitempty |
+
+**Interop note:** the control HTTP client has a whole-request `Timeout` of `DefaultLongPoll + 20 s = 75 s`
+(`client/control/control.go:59-61`). That timeout applies to the download body too, so a binary that takes
+longer than about 75 s to download fails even though the context allows 5 min.
+
+### 6.2 CLI side: `subspace update [--check] [--force] [--timeout 30s] [--socket PATH]`
+
+Source: `client/cmd/subspace/update.go:21-227`.
+
+1. Call `release check` and compute `cmp = Compare(offered, running)`.
+   - `--check`:
+     - If `cmp > 0`, print `update available: <running> -> <offered> (sudo subspace update)`.
+     - Otherwise print `up to date: <running> (coordinator offers <offered>)`.
+     - Exit 0 in both cases.
+   - If `cmp < 0`, fail: `running <r> is newer than the offered <o>; not downgrading`. A client MUST NOT
+     downgrade.
+   - If `cmp == 0` without `--force`, print `already up to date: <r>` and exit 0.
+2. Require root (`installing needs root: sudo subspace update`). Get the daemon's binary path from `status.executable`.
+   It must be absolute.
+3. Call `release` (stage). **Re-verify independently** in the CLI: run `release.Verify` on the returned `signed`,
+   then `Find`, then `File.Check` on the staged file. The CLI does not trust the daemon or the staged file.
+4. Install:
+   - Copy the staged file to a temp file `.subspace-update-*` in the target's directory, mode 0755.
+   - Hard-link the current binary to `<target>.prev`.
+   - Rename the temp file onto `<target>`. This is atomic, and the running daemon keeps its inode.
+   - Delete the staged file.
+5. Run `<target> install --refresh-unit`. If its stdout contains `refreshed`, restart with `systemctl restart
+   subspace`. Otherwise send socket command `{"cmd":"reexec"}`.
+6. **Re-exec** (`client/daemon/update.go:106-137`): the daemon replies and waits 200 ms. It then:
+   - stops the tunnel (keeping `Up` in the saved state),
+   - removes the socket,
+   - calls `execve(<own executable path>, os.Args, os.Environ())`. The PID stays the same.
+
+   On Linux, the `" (deleted)"` suffix is removed from the executable path. If exec fails, the daemon re-listens and
+   restarts the tunnel. Only the daemon's own path is ever executed.
+7. Wait up to `--timeout` (polling `status` every 500 ms) until `status.version == <new version>`. If the tunnel
+   was up before, also wait until `running` is true.
+8. If the wait fails: rename `.prev` back to the target and re-exec again. The command then fails with
+   `update to <v> failed; still running <old>`.
+9. On success, print `updated <old> -> <new>; tunnel up, N peers (M live)` (or `tunnel down`).
+
+**macOS (informative):** v0.2.1 verifies macOS updates with the release keys only. There is no Developer ID check
+(spec §8 "Deviation").
+
+---
+
+## 7. Building and publishing
+
+### 7.1 Reproducible build
+
+`scripts/release.sh [version]` (`scripts/release.sh:1-26`):
+
+```sh
+CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath -buildvcs=false \
+  -ldflags "-s -w -X github.com/team-mirae/subspace/core.Version=$version" \
+  -o dist/${os}_${arch}/subspace ./client/cmd/subspace
+```
+
+- The script builds for `linux/amd64`, `linux/arm64` and `darwin/arm64`. On Linux it also builds `hyperspace` and
+  `relay`.
+- It writes `dist/SHA256SUMS`.
+- macOS binaries are **not** code-signed by this script.
+
+Without an explicit version, `core.Version` defaults to `dev` (`core/core.go:12`).
+
+### 7.2 v0.2.1 client hashes
+
+Built from commit `0193685` with **go1.27.1** using `scripts/release.sh v0.2.1`, i.e. `core.Version=v0.2.1`. All
+three were rebuilt while writing this document and are byte-identical to the signed release manifest:
+
+| Platform | SHA-256 | Size (bytes) |
+|---|---|---|
+| darwin/arm64 | `4419129288dfc39978ffb52eb5e86fbe7f13df59400273d508d6377349bf13cf` | 7924738 |
+| linux/amd64 | `1ae4f554a06feee80edeadc4460363591c977982ed6d0453b1623795d16470c7` | 8528032 |
+| linux/arm64 | `190a75e463d9452b7581e936cd39dd86fe3733c4e6e088ba11f0b36aafc67a55` | 7864480 |
+
+The binaries are reproducible; the manifest is not, because `created` is the signing time.
+
+### 7.3 Publishing (informative)
+
+`scripts/publish.sh vX.Y.Z [--no-upload]` (`scripts/publish.sh:1-56`):
+
+1. Refuses to run with uncommitted changes in `core/`, `client/` or `server/`.
+2. Builds.
+3. Lays out `dist/release/<v>/<os>-<arch>/subspace` and runs `releasetool manifest`.
+4. Runs `aws kms sign --message-type RAW` with both key aliases, base64-decoding the output into the `.sig` files.
+5. Runs `releasetool verify`.
+6. Uploads over EC2 Instance Connect and runs `hyperspace release publish` on the coordinator host.
+
+---
+
+## 8. Docs vs. code
+
+- spec §8: releases are verified by "`subspace` (and `zeropoint`)". v0.2.1 has no update path for `zeropoint`.
+  Only the `subspace` client is in the manifest.
+- spec §8: "serves files only to enrolled nodes". This holds: node mTLS is required. Note, however, that
+  non-strict nodes and relays are also served (§4).
+
+## 9. Open questions
+
+- Relays and the coordinator have no signed self-update path in v0.2.1. Whether a future manifest will list `relay`
+  binaries is undecided; the file endpoint hard-codes `name == "subspace"`.
