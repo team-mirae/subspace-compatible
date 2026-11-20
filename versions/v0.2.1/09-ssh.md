@@ -280,7 +280,7 @@ After a coordinator restart it is 0 until the target syncs again.
 1. The coordinator checks that the caller's certificate identity strictly matches the store.
 2. It parses the body and the `public_key`.
 3. It runs policy checks: the source node exists, the target is found, and `SSHPrincipals(src, dst)` succeeds. That
-   check requires the flow `src → dst tcp/22` to be allowed and at least one `ssh_as` grant (`core/policy/policy.go:293-324`).
+   check requires the flow `src → dst tcp/22` to be allowed and at least one `ssh_as` grant (`core/policy/policy.go:293-321`).
 4. It checks that `principal` is in the granted list.
 5. If touch is required: it handles the approval (§4.2).
 6. It signs and audits, and returns 200.
@@ -299,7 +299,7 @@ The policy checks are re-run on **every** call, including each poll of a pending
 | 403 | `{"error":"no node \"<target>\" (or you may not see it)"}` | target not found |
 | 403 | `{"error":"<policy reason>"}` | flow check for tcp/22 denied (the text comes from the policy engine) |
 | 403 | `{"error":"no policy rule grants an SSH principal on this node"}` | no `ssh_as` grant |
-| 403 | `{"error":"you may log in to <target> as <p1>, <p2> only"}` | principal not granted (list sorted) |
+| 403 | `{"error":"you may log in to <target node name> as <p1>, <p2> only"}` | principal not granted (list sorted) |
 | 409 | `{"error":"node identity changed; renew first"}` | owner or tranche in the certificate ≠ store (`strict` false) |
 | 428 | `{"approve_url":"<origin>/ssh-approve?id=<id>","approval":"<id>"}` | touch required and not yet approved |
 | 500 | `{"error":"no SSH user CA for the target tranche"}` or a signing error | |
@@ -317,7 +317,7 @@ Example 200:
 
 ### 4.2 Touch approval (HTTP 428 flow) (normative)
 
-Touch is required when either of these holds (`core/policy/policy.go:296-324`):
+Touch is required when either of these holds (`core/policy/policy.go:296-321`):
 
 - any matching policy rule with `ssh_as` has `require_touch`,
 - the **target's tranche is `exposed`** (this is always the case for `exposed` tranches).
@@ -360,7 +360,9 @@ Approval (web, `server/web/web.go:582-616`, `server/coord/ssh.go:257-295`):
     | Status | Body | When |
     |---|---|---|
     | 200 | `{"ok":true}` | approved |
-    | 401 | `{"error":"please sign in again with your security key to continue"}` | session not fresh |
+    | 401 | `{"error":"not signed in"}` | no web session |
+    | 400 | `{"error":"malformed JSON"}` | body is not JSON |
+    | 401 | `{"error":"please sign in again with your security key to continue"}` | session not fresh (checked before the ID) |
     | 400 | `{"error":"unknown or expired SSH approval"}` | unknown or expired entry, or owner ≠ user |
 
   - Approving an already approved, unexpired entry succeeds again.
@@ -509,7 +511,7 @@ with principal == login, can log in.
     established sessions alone (`client/sshd/sshd.go:338-364`).
 - **Restart backoff after a failure:** `min(2^min(n,6) × 5 s, 5 min)`. That is 10 s, 20 s, 40 s, 80 s, 160 s,
   then 300 s (`client/sshd/sshd.go:197-199`).
-- **Stop:** SIGTERM, then SIGKILL after 5 s.
+- **Stop:** SIGTERM, then SIGKILL after 5 s. Under systemd: `systemctl stop subspace-sshd`.
 - **Status `ssh_server.state`:** one of `off | running | starting | restarting | unavailable | error`
   (`client/sshd/sshd.go:69-134`, `client/daemon/daemon.go:885-898`).
 
@@ -557,7 +559,8 @@ subspace ssh [options] [user@]node [options] [--] [command...]
 2. It calls the daemon over the local socket with
    `{"cmd":"sshcert","ssh":{"target":…,"principal":…,"public_key":…[,"approval":…]}}`. The daemon forwards the
    request to `POST /api/v1/node/ssh-cert` with a 20 s timeout and returns
-   `{"status":{…},"ssh":<SSHCertResponse>}` or `{"error":"…"}` (`client/daemon/socket.go:83-92`,
+   `{"status":{…},"ssh":<SSHCertResponse>}` or `{"status":{…},"error":"…"}`, where `status` is the Go zero
+   `Status` (the daemon does not fill it for this command) (`client/daemon/socket.go:83-92`,
    `client/daemon/daemon.go:1020-1029`).
    - The client returns errors from the coordinator as `coordinator: <msg> (HTTP <code>)`.
    - On a 428 it prints `"<target> requires a security-key touch for each login. Approve it here:\n\n  <approve_url>\n\nWaiting...\n"`
@@ -591,7 +594,7 @@ Interop consequences:
 - spec §7: the key ID includes "credential". v0.2.1 omits it and adds `target=` (§3.1).
 - spec §7: `subspace ssh harden`. In v0.2.1 this is `setup-host --mesh-only` (§5.6).
 - spec §7: touch is "the default for `exposed` tranches". In v0.2.1 the target tranche being exposed **forces**
-  touch, and policy cannot turn it off (`core/policy/policy.go:316-318`).
+  touch, and policy cannot turn it off (`core/policy/policy.go:313-315`).
 
 ## 8. Open questions
 

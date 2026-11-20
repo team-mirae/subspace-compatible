@@ -290,7 +290,7 @@ binary). The daemon extends its socket deadline to `LongCallTimeout = 6 min` for
 | `staged` | string | omitempty |
 
 **Interop note:** the control HTTP client has a whole-request `Timeout` of `DefaultLongPoll + 20 s = 75 s`
-(`client/control/control.go:59-61`). That timeout applies to the download body too, so a binary that takes
+(`client/control/control.go:60-62`). That timeout applies to the download body too, so a binary that takes
 longer than about 75 s to download fails even though the context allows 5 min.
 
 ### 6.2 CLI side: `subspace update [--check] [--force] [--timeout 30s] [--socket PATH]`

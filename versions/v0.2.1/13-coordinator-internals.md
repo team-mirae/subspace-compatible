@@ -44,7 +44,9 @@ The deployment variables are stored in one row (table `config`, id `deployment`)
 
 (`ConfigRow` embeds `validate.Deployment`, so its fields are flattened into the row.)
 
-`Deployment.Check` (all failures are reported together; there is no override):
+`Deployment.Check` (there is no override; failures are reported together, except that if any
+rule-1 domain check fails only those errors are reported, and `mesh_cidr` reports only its first
+problem; `core/validate/validate.go:87-137,161-188`):
 
 1. `control_host`, `webauthn_rp_id`, `mesh_domain`, `gate_domain` each pass `Domain` (§13.2.1).
 2. `control_host` is within `webauthn_rp_id` (equal or a subdomain).
@@ -134,7 +136,7 @@ Cross-row (`checkUser`, `db.go:410-431`): the service user `svc-relay` must have
 `svc-relay`.
 
 Transitions: `active` ⇄ `suspended` (host `user suspend`/`user resume`). There is no delete.
-A suspended user's nodes are inactive (§13.2.9), and the user cannot get a registration link.
+A suspended user's nodes are inactive (§13.2.8), and the user cannot get a registration link.
 
 `svc-relay` (`db.RelayServiceUser`): created on demand when an admin approves the first relay
 enrollment (`coord/relay.go:93-111`), with display name `relay service user (no sign-in)`,
@@ -309,8 +311,10 @@ Relay (id = node id):
 | `created_at` | time | |
 
 Created `disabled` with no endpoints when an admin approves a relay enrollment
-(`coord/enroll.go:253-255`). Becomes `active` automatically the first time `relay set` gives it
-both a priority and endpoints while it is still in that fresh state; later `relay disable` /
+(`coord/enroll.go:253-255`). Becomes `active` automatically when one `relay set` call gives it
+both `--priority` and endpoints while it is still in that fresh state (disabled, no endpoints);
+endpoints set without `--priority` end the fresh state and leave it disabled
+(`server/hostctl/relay.go:222-247`). Later `relay disable` /
 `relay enable` toggle it (enable needs endpoints).
 
 RelayUsageRow (id = node id): `node_id`, `report` (the relay's last `RelaySyncRequest`, 08),
@@ -498,8 +502,8 @@ On every `hyperspace serve` (`main.go:247-292`), before serving:
    whether it was postponed).
 7. Log the classical-auth sunset status; log CRITICAL when any admin lacks a PQ credential and
    30 days or fewer remain before the cutoff (`server/auth/sunset.go:79`). In v0.2.1 every
-   credential is classical, so this fires for the last 30 days before the cutoff whenever admins
-   exist (informative).
+   credential is classical, so this fires from 30 days before the cutoff onward (also after
+   it has passed) whenever an active admin exists (informative).
 
 Other compatibility in the data model: tranche rows carrying the obsolete `may_relay_for` field
 load fine and lose it on the next write; credentials without `position` sort by `created_at`.
@@ -615,7 +619,8 @@ name until then (`server/hostctl/commands.go:270-282`, `server/coord/nodeapi.go:
   job, §13.9); prints `rotated: [names]`.
 - `audit [-n 30] [-user NAME]`: newest first, at most `n` rows matching; columns `TIME (UTC)
   ACTOR KEY ACTION CHANGED` (CHANGED = table names). ACTOR is `<username>/<auth_class>[ via
-  <host>]` or the host string; `-user` filters on the username prefix of user actors.
+  <host>]` or the host string; `-user NAME` keeps only rows whose actor is the user NAME
+  (ACTOR starts with `NAME/`).
 - `backup [-dir DIR]`: §13.3.4.
 
 ### 13.6.9 Releases
@@ -699,7 +704,7 @@ Source: `server/cmd/hyperspace/main.go:325-381`, `core/acme/*.go`. TLS requireme
 | ACME renewal | §13.8 | | |
 | Relay usage persistence | on each relay sync (`coord/relay.go:113-153`) | | Persist the report when it is the relay's first report since this process started, its `day` or `cap_reached` changed, or ≥ 1 h since the last write (`relay.usage`). Each such write is a store commit, so it raises the map version and wakes every node and relay long-poll (03 §5.4). |
 | Long-poll wake-ups | node sync, relay sync | | Wake on every store commit and every change in live node state (04, 08). |
-| Backups | systemd timer `hyperspace-backup.timer` (12 §12.6.3) | daily ± 1 h | Not in-process. |
+| Backups | systemd timer `hyperspace-backup.timer` (12 §12.6.3) | daily (`OnCalendar=daily`, random delay up to 1 h, `Persistent=true`) | Not in-process. |
 | Alerts | none in the binary | | Account-level alerting (e.g. on host access, KEK reads, backup reads) is deployment tooling (`deploy/aws/hyperspace.yaml`), not part of `hyperspace`. |
 
 There is **no** expiry sweeper: expired sessions, registration links, pinholes, routes past
@@ -783,6 +788,7 @@ changed through any host command or the web UI.
 
 - `credential.status = retired` and `flagged` have no clearing or retirement path in v0.2.1; a
   replacement may add one without affecting interop.
-- Release builds take their version from `git describe --tags` (`scripts/release.sh:10`), so the
-  version string is expected to look like `v0.2.0`; the code itself does not enforce a format
-  beyond what 10 describes.
+- `scripts/release.sh` takes the version as its argument, defaulting to `git describe --tags
+  --always --dirty` (`scripts/release.sh:10`); v0.2.1 is untagged, so its release was built with
+  the version given explicitly. The version string is expected to look like `v0.2.1`; the code
+  itself does not enforce a format beyond what 10 describes.

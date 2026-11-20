@@ -202,7 +202,7 @@ endpoints, for the index only:
   (`server/coord/gate.go:22`).
 - `release` / release files (`server/coord/release.go:213-248`): no strict or status
   check beyond `nodeAuth`; 404 when nothing is published or the file is not found.
-- `relay/sync` (`server/coord/relay.go:209-260`): 409; 503 `relay ticket key not ready`;
+- `relay/sync` (`server/coord/relay.go:209-263`): 409; 503 `relay ticket key not ready`;
   400; 403 unless an active relay; long-poll identical in shape to §5.4 but answers when
   `version != known_version` (not `>`).
 
@@ -376,8 +376,8 @@ loop:
   `known_version` and SHOULD keep versions increasing across restarts.
 - **Interop note (idle lease):** the coordinator only sends a map when the version
   changes; it never re-issues a map just because the lease is ageing. In a mesh where no
-  commit and no live-state change happens for 24 h, every client's lease expires, the
-  client fails closed (removes all peers) and sends `known_version: 0` on its next poll,
+  commit and no live-state change happens for 24 h, every client's lease expires; a
+  client whose map has peers fails closed (removes all peers) and sends `known_version: 0` on its next poll,
   which restores service within roughly one long-poll period (≤ ~85 s). A coordinator
   SHOULD re-issue a map (answer the poll) when the newest map it sent that node is older
   than half the lease; v0.2.0 and v0.2.1 clients accept such a map.

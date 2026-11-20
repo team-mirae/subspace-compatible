@@ -402,7 +402,7 @@ object, and any failure is a non-empty `error` (sometimes alongside a `status`).
 | `root` | — | — | `cert_pem` (one `CERTIFICATE` PEM block of the pinned root), `name` (its CN) | `not enrolled` |
 | `cert` | `name` | Generate ECDSA P-256 key; request a service certificate for `<name>` (20 s timeout; 03). | `cert_pem` (chain, leaf first), `key_pem`, `name` (leaf `DNSNames[0]`) | `the tunnel is down (subspace up)`; coordinator errors |
 | `sshcert` | `ssh` | Forward to the coordinator (20 s timeout; 09). | `ssh` (has `certificate`, or `approve_url`+`approval` when touch is pending) | `missing request`; `the tunnel is down (subspace up)`; coordinator errors |
-| `sshhost` | `key` | Forward a host-cert request (20 s; 09). | `ssh_host` | as above |
+| `sshhost` | `key` | Forward a host-cert request (20 s; 09). | `ssh_host` | `the tunnel is down (subspace up)`; coordinator errors |
 | `gate` | — | Fetch this gate node's route table (20 s; 11). | `gate` | `the tunnel is down (subspace up)`; coordinator errors (e.g. node not in a gate tranche) |
 | `release` | `name` (`"check"` or empty) | Fetch and verify the signed release; unless `check`, download this platform's binary into `<state>/update/` and verify it (5 min timeout; 10). | `release` | `the tunnel is down (subspace up)`; `coordinator: …`; verification errors; `release <v> has no build for <os>/<arch>` |
 | `reexec` | — | After ~200 ms: stop the tunnel (saved `up` unchanged), remove the socket, `execve` its own binary path with the original argv and environment. On exec failure it re-listens and restarts the tunnel. | (zero `status`) | `the daemon's binary is missing or not executable` |
@@ -447,7 +447,7 @@ Notes:
 | `ssh_server` | object | **always** | `{state, port?, binary?, cert_until?, error?}`: `state` ∈ `off`, `starting`, `running`, `restarting` (sshd exited, restart pending), `unavailable`, `error` (`client/sshd/sshd.go:69-134`); `port` uint16 omitempty; `binary` omitempty; `cert_until` time omitzero; `error` omitempty. When no session: `state:"off"`. When the server is wanted but not yet reported and the node is not quarantined: `starting`. |
 | `relays` | array of RelayState | omitempty | `client/relaynet/relaynet.go:558-567`: `name` string, `priority` uint32, `registered` bool, `udp` bool, `rtt` **int64 nanoseconds** (Go `time.Duration`) omitempty, `mapped` string omitempty, `exhausted_until` time omitzero, `error` string omitempty. Sorted by priority then name. |
 | `mapped` | array of string | omitempty | This node's public `ip:port` mappings as relays see them (userspace datapath only). |
-| `nat` | string | omitempty | `none`, `endpoint-independent`, `symmetric`, `unknown` (07). |
+| `nat` | string | omitempty | `endpoint-independent`, `symmetric` or `unknown` (07); userspace datapath only (`client/relaynet/relaynet.go:596-637`). |
 | `executable` | string | omitempty | Absolute path of the daemon binary (trailing ` (deleted)` stripped). Used by `update`. |
 | `peers` | array of PeerInfo | omitempty | Below. |
 | `enroll` | object | omitempty | While enrollment waits: `user_code` string, `verification_url` string, `expires_at` time (all always present inside). |
@@ -473,7 +473,7 @@ Example (`status --json`, abbreviated):
 
 ```json
 {
-  "version": "v0.2.0",
+  "version": "v0.2.1",
   "enrolled": true,
   "up": true,
   "running": true,
@@ -486,7 +486,7 @@ Example (`status --json`, abbreviated):
   "datapath": "kernel",
   "interface": "subspace0",
   "port": 41820,
-  "map_version": 1843,
+  "map_version": 1795165200843,
   "map_lease": "2026-11-20T10:15:00.123456789Z",
   "cert_expires": "2026-11-25T09:00:00Z",
   "key_expires": "2027-05-19T09:00:00Z",
@@ -623,7 +623,7 @@ Control socket (informative; internal to `hyperspace`):
   user and root can connect). A stale file is removed at start.
 - One request per connection; request and response are single JSON objects; 60 s deadline.
 - Request: `{"cmd": "node quarantine", "args": ["web1"], "caller": "root@host"}` (`cmd`
-  string, `args` array of strings, `caller` string = `<username or uid N>@<hostname>`).
+  string, `args` array of strings, `caller` string = `<username>@<hostname>`, or `uid<N>@<hostname>` when the user can't be looked up).
 - Response: `{"output": "...", "error": "..."}` (both omitempty). An undecodable request gets
   `{"error":"bad request"}`.
 
@@ -787,7 +787,7 @@ Directory: `/var/lib/subspace` (Linux; systemd creates it 0700 via `StateDirecto
 |---|---|---|---|
 | `state.json` | 0600 | daemon | The node state (below). Written atomically: `state.json.tmp` then rename (no fsync) (`client/state/state.go:110-124`). JSON indented with **one space**. |
 | `state.json.tmp` | 0600 | daemon | Transient. |
-| `sshd/` | 0700 | managed sshd (09) | `ssh_host_ed25519_key` (0600, OpenSSH private key, comment `subspace-managed-sshd`), `ssh_host_ed25519_key.pub` (0644), `ssh_host_ed25519_key-cert.pub` (0644), `user_ca.pub` (0644), `tranche` (0644, tranche name + `\n`), `sshd_config` (0600), `sshd.pid`; each written via `<name>.tmp` + rename (`client/sshd/sshd.go:236-470`). |
+| `sshd/` | 0700 | managed sshd (09) | `ssh_host_ed25519_key` (0600, OpenSSH private key, comment `subspace-managed-sshd`), `ssh_host_ed25519_key.pub` (0644), `ssh_host_ed25519_key-cert.pub` (0644), `user_ca.pub` (0644), `tranche` (0644, tranche name + `\n`), `sshd_config` (0600), each written via `<name>.tmp` + rename; `sshd.pid` (written by sshd itself, `PidFile`) (`client/sshd/sshd.go:236-470`). |
 | `update/subspace-<version>` | 0700 (dir 0700) | daemon (`release` op) | Staged, verified release binary; `.part` while downloading (`client/daemon/update.go:62-91`). |
 | `resolv.conf.orig` | 0644 | daemon (Linux direct DNS method only) | Copy of `/etc/resolv.conf` before the managed block was written; removed when restored (`client/oshook/oshook.go:152-161, 245-315`; see 05). |
 

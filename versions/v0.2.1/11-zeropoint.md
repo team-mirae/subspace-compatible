@@ -44,7 +44,7 @@ Source: `server/coord/gate.go:46-96`, `server/coord/nodeapi.go:34`.
 
   Otherwise the coordinator returns 403.
 
-Note: a tranche created with `gate` is always `exposed` (`server/coord/coord.go:164`).
+Note: a tranche created with `gate` is always `exposed` (`server/coord/coord.go:163-164`).
 
 | Status | Body |
 |---|---|
@@ -105,7 +105,7 @@ Routes whose target is inactive are silently omitted, so they fail closed.
 Example:
 
 ```json
-{"version":8123,"issued":"2026-11-20T09:00:00.123456789Z","lease_expires":"2026-11-20T09:10:00.123456789Z",
+{"version":1795162008123,"issued":"2026-11-20T09:00:00.123456789Z","lease_expires":"2026-11-20T09:10:00.123456789Z",
  "gate_domain":"gate.example.net","sign_in_url":"https://control.example.net/zp/authorize",
  "assertion_key":"q1b7...32 bytes...=","mesh_root":"MIIB...DER...",
  "routes":[{"id":"r_01","host":"calendar.gate.example.net","target_fqdn":"cal.cloud.mesh.example.net",
@@ -143,7 +143,7 @@ Zeropoint sets a 30 s deadline, and so does the daemon.
 - On failure: `"error": "<text>"` and no `gate`.
 
 ```json
-{"status":{...},"gate":{"version":8123,"issued":"...","lease_expires":"...", ... }}
+{"status":{...},"gate":{"version":1795162008123,"issued":"...","lease_expires":"...", ... }}
 {"status":{...},"error":"the tunnel is down (subspace up)"}
 {"status":{...},"error":"coordinator: only active nodes in a gate tranche get route configuration (HTTP 403)"}
 ```
@@ -155,7 +155,7 @@ Zeropoint reads only `gate` and `error` (`zeropoint/cmd/zeropoint/main.go:82-95`
 
 **Daemon obligations:**
 
-1. On `gate`, call `POST /api/v1/node/gate` with the node certificate. v0.2.1 uses a 20 s timeout and sends no
+1. On `gate`, call `POST /api/v1/node/gate` with the node certificate. v0.2.1 uses a 20 s timeout and keeps no
    cache, so every call goes to the coordinator.
 2. Return the decoded `GateConfig` unchanged. Every field in §2.1 and §2.2 must survive the round trip.
 3. On non-200 responses, return the error text as `coordinator: <error> (HTTP <code>)`.

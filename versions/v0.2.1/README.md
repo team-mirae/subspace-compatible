@@ -87,8 +87,9 @@ restart" and "unknown peer versions select PQ v2, which v0.1.x peers can't answe
 **Mixed deployments.** A v0.2.1 coordinator works with v0.2.0 clients (they apply any verified
 map; they now also recover at once after a restart). A v0.2.0 coordinator with v0.2.1 clients
 still has the restart stall. Between a v0.2.0 and a v0.2.1 client, PQ exchanges with a peer whose
-version the map shows as empty can be delayed until the v0.2.0 side initiates (06 §7.2); with
-known versions both select v2.
+version the map shows as empty complete only if the v0.2.0 side is the designated initiator;
+otherwise they wait until the map shows both versions (06 §7.2). With known versions both select
+v2.
 
 For changes from v0.1.4 to v0.2.0 (relays, PQ v2, new store tables), see the
 [v0.2.0 contract](../v0.2.0/README.md#4-changes-since-v014-summary).

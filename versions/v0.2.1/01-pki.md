@@ -49,7 +49,7 @@ Source: `server/ca/ca.go:1-20`, `server/ca/ca.go:117-192`, `server/coord/relay.g
 | Version | v3 | Go default |
 | Signature algorithm | `ecdsa-with-SHA256` (1.2.840.10045.4.3.2): every issuer key is ECDSA P-256 | `server/ca/ca.go:118,167` |
 | Serial number | 16 bytes from a CSPRNG with the top bit of the first byte cleared (`b[0] &= 0x7f`), read as a big-endian unsigned integer. So 0 < serial < 2^127; DER length 1–16 content bytes (leading zero bytes vanish). | `server/ca/ca.go:76-81` |
-| Serial text form | lowercase hexadecimal without leading zeros and without separators (`big.Int.Text(16)`), e.g. `64614468c877fec23383deeb9139e8e4`. Used in the store (`node_cert_serial`) and in `NetMap.revoked_serials`. | `server/coord/nodeapi.go:128,259`, `server/coord/enroll.go:246` |
+| Serial text form | lowercase hexadecimal without leading zeros and without separators (`big.Int.Text(16)`), e.g. `64614468c877fec23383deeb9139e8e4`. Used in the store (`node_cert_serial`) and in `NetMap.revoked_serials`. | `server/coord/nodeapi.go:128,262`, `server/coord/enroll.go:246` |
 | notBefore | issuance time − 5 minutes (clock-skew allowance, `backdate`) | `server/ca/ca.go:60` |
 | Validity encoding | UTCTime for dates before 2050 (Go default) | Go |
 | Subject Key Identifier | present **only on CA certificates** (root, intermediates): Go's default, the first 20 bytes of SHA-256 over the subjectPublicKey BIT STRING contents (RFC 7093 §2 method 1). Leaves carry no SKID. | Go; verified with the snapshot (Open question 1) |
@@ -122,7 +122,7 @@ Source: `server/ca/ca.go:157-192`; zone strings `server/coord/coord.go:143,208`,
 - **Rotation:** at start and then every hour, for every tranche whose newest intermediate expires
   in less than 30 days (or that has none), a new intermediate is created
   (`server/coord/coord.go:191-241`, `server/ca/ca.go:375-388`). Old intermediates are kept in the
-  store (keys are immutable, `server/db/db.go:319-326`) and remain usable for verification of
+  store (keys are immutable, `server/db/db.go:321-328`) and remain usable for verification of
   leaves they signed until those leaves expire.
 - **Selection for signing:** the intermediate with the latest notAfter among those valid at the
   signing instant (`notBefore < now < notAfter`, strict) (`server/ca/ca.go:362-373`,
@@ -147,7 +147,7 @@ Issued at enrollment approval and at every renewal (`server/coord/enroll.go:242`
 | Basic Constraints | absent |
 | AKID | present; no SKID |
 
-Example (decoded): `Subject: O=subspace node, OU=tranche=<tid> + OU=owner=<uid>,
+Example (decoded): `Subject: O=subspace node, OU=owner=<uid> + OU=tranche=<tid>,
 CN=laptop.core.mesh.example.net, serialNumber=<node id>`.
 
 Notes:
@@ -265,9 +265,10 @@ Server side (`server/cmd/hyperspace/main.go:332-372`, `server/coord/pem.go:14-21
   name constraints. On failure the handshake is aborted with a TLS alert (`unknown_ca`,
   `certificate_expired` or `bad_certificate`).
 - HTTP server: `ReadHeaderTimeout` 10 s, `IdleTimeout` 2 min, no write timeout (long polls).
-- Plain HTTP on `:80` only serves `/.well-known/acme-challenge/` and otherwise answers 301 to
-  `https://<control_host><request URI>`. `-dev` mode serves plain HTTP on loopback with no
-  usable node API (node endpoints require TLS).
+- In ACME mode only (`-http-listen`, default `:80`, empty disables), plain HTTP serves only
+  `/.well-known/acme-challenge/` and otherwise answers 301 to
+  `https://<control_host><request URI>`; with `-tls-cert` there is no plain listener. `-dev`
+  mode serves plain HTTP on loopback with no usable node API (node endpoints require TLS).
 
 Client side, node daemon (`client/control/control.go:40-63`) and relay
 (`relay/coordclient/coordclient.go:36-63`):
@@ -379,7 +380,7 @@ The SAN/CN (FQDN) is not part of the identity. The X.509 serial number (not the 
 `serialNumber` attribute) is used only for the revocation check (§5.2 step 4).
 
 Clients learn their FQDN from `EnrollResult.fqdn` and, after renewal, from the first dNSName of
-the new leaf (`client/daemon/daemon.go:667-670`, `relay/cmd/relay/main.go:282-284`).
+the new leaf (`client/daemon/daemon.go:671-673`, `relay/cmd/relay/main.go:282-284`).
 
 ## 7. Revocation
 
@@ -510,7 +511,7 @@ notAfter (all verifiers check time).
   intermediate at the next `hyperspace serve` start (`server/coord/relay.go:43-91`); stores
   without a route key get one (`server/coord/gate.go:27-42`). No existing certificate changes.
 - A v0.1.x client already holds the same root, coordinator key and certificate profile; v0.2.0
-  did not change any certificate profile or signing context. (A v0.1.0 coordinator lacks the
+  did not change any certificate profile or signing context. (A v0.1.x coordinator lacks the
   relay intermediate and ticket key; v0.2.0 relays and relay-aware clients need a v0.2.0
   coordinator.)
 

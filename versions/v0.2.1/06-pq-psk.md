@@ -325,10 +325,12 @@ when the lease has expired or the node is quarantined. Per peer:
   unparsable versions → v2). While the map shows a peer's version as `""` (the peer hasn't synced
   since the coordinator started), a v0.2.1 node initiates v1 toward a v0.2.0 peer, which drops v1
   Inits from peers it considers non-legacy; the v0.2.0 peer initiates v2, which the v0.2.1 node
-  accepts (Legacy peers still accept Init2, table below). The exchange therefore completes once the
-  v0.2.0 side initiates (it is the designated initiator, or its PSK reaches the 10-minute
-  fail-closed point), or as soon as both versions are known. Known versions (`v0.2.0`, `v0.2.1`)
-  always select v2 on both sides.
+  accepts (Legacy peers still accept Init2, table below) unless the tie-break of §7.3 drops it. The
+  exchange therefore completes when the v0.2.0 side is the designated initiator. When the v0.2.1
+  side is designated, it holds its own pending v1 Init whenever an exchange is due (a new one every
+  5 s, each kept 10 s) and drops the v0.2.0 peer's Init2 by the tie-break
+  (`client/pq/pq.go:509-514`), so the exchange waits until the map shows both versions. Known
+  versions (`v0.2.0`, `v0.2.1`) always select v2 on both sides.
 
 Effects of `Legacy` (`client/pq/pq.go:302-307,663-691`):
 

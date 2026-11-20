@@ -96,7 +96,7 @@ Relays use the ordinary device-code enrollment (`02-enrollment-and-web.md`,
    any other non-200 = fail (`relay/coordclient/coordclient.go:129-149`).
 6. On success stores `identity.json` (§8) and prints the next step (`hyperspace relay set`).
 
-### 2.2 Coordinator side (`server/coord/enroll.go:90-135,174-262`)
+### 2.2 Coordinator side (`server/coord/enroll.go:90-138,175-265`)
 
 - `StartEnrollment` validates as for any node (label name, 32-byte WG key, ML-KEM-768 key size,
   P-256 identity key, proof of possession, tranche named `relay` exists).
@@ -123,7 +123,7 @@ enrollment: its sync gets 403, certificate renewal fails, and it disappears from
 
 ## 3. Relay records and admin commands
 
-### 3.1 Model (`core/model/model.go:577-624`, table `relay`, keyed by `node_id`)
+### 3.1 Model (`core/model/model.go:577-627`, table `relay`, keyed by `node_id`)
 
 | JSON name | Type | Meaning |
 |---|---|---|
@@ -136,7 +136,7 @@ enrollment: its sync gets 403, certificate renewal fails, and it disappears from
 
 `RelayEndpoint`: `{"transport":"udp"|"tls","host":string,"port":uint16}`.
 
-Validation (store-enforced, `model.go:608-624`, `db.go:433-456`):
+Validation (store-enforced, `model.go:607-627`, `db.go:433-456`):
 - status ∈ {active, disabled}; an **active** relay needs ≥ 1 endpoint;
 - every endpoint: transport `udp` or `tls`, non-empty host, port ≠ 0;
 - every host passes `validate.RelayHost(host, relay_domain)` (`core/validate/validate.go:139-156`):
@@ -233,7 +233,7 @@ Error bodies are `{"error": "<text>"}` with `Content-Type: application/json` (`n
 
 ### 4.3 Response (200)
 
-`api.RelaySyncResponse` (`core/api/api.go:273-282`):
+`api.RelaySyncResponse` (`core/api/api.go:273-281`):
 
 | JSON name | Type | Encoding | Meaning |
 |---|---|---|---|
@@ -488,7 +488,7 @@ UDP port (default 41900) and TCP on the TLS port (default 443) from anywhere.
   test `TestRelayMigration`). Tranche rows written before milestone 8 may carry an obsolete
   `may_relay_for` field; it is ignored on load and dropped on the next write
   (`model.go:276-278`).
-- v0.1.x clients ignore `relays`/`tickets` in maps; relays never see them. A v0.1.0 coordinator
+- v0.1.x clients ignore `relays`/`tickets` in maps; relays never see them. A v0.1.x coordinator
   has no relay sync endpoint (a v0.2.1 relay pointed at it gets errors and never learns a ticket
   key, so it refuses all registrations).
 

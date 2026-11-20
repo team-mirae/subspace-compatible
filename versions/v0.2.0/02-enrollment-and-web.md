@@ -112,7 +112,7 @@ Source: `core/api/api.go:31-74`, `server/coord/nodeapi.go:64-77`, `server/coord/
 | `os` | string | — | no (not validated) | Go `runtime.GOOS` (`linux`, `darwin`, …). Shown on the approval page and stored. |
 | `arch` | string | — | no (not validated) | Go `runtime.GOARCH` (`amd64`, `arm64`, …). |
 | `client_version` | string | — | no (not validated) | Build version string of the sender (`core.Version`; see `10-release-and-update.md`). Stored on the node. |
-| `datapath` | string | — | see note | Client: `kernel` (Linux, unless forced userspace) or `userspace` (`client/daemon/daemon.go:719-722`). Relay: `relay`. Not checked at start; at approval a non-relay node's datapath MUST be `""`, `kernel` or `userspace` or the store rejects it (`core/model/model.go:386-390`); for relay-tranche nodes the coordinator stores `""`. |
+| `datapath` | string | — | see note | Client: `kernel` (Linux, unless forced userspace) or `userspace` (`client/daemon/daemon.go:719-722`). Relay: `relay`. Not checked at start; at approval a non-relay node's datapath MUST be `""`, `kernel` or `userspace` or the store rejects it (`core/model/model.go:389-393`); for relay-tranche nodes the coordinator stores `""`. |
 | `wg_pubkey` | bytes | std base64, padded | yes | Exactly 32 bytes. |
 | `mlkem_static_pubkey` | bytes | std base64, padded | yes | Exactly 1184 bytes (`model.MLKEM768PublicKeySize`). |
 | `identity_key` | bytes | std base64, padded | yes | PKIX DER of an ECDSA P-256 public key. |
@@ -305,7 +305,7 @@ A client SHOULD check before saving: `cert_chain[0]` parses, its public key equa
 
 **Interop note (v0.2.0 behaviour):** the v0.2.0 client verifies **none** of this; it saves the
 fields as received and starts (`client/daemon/daemon.go:782-790`). The v0.2.0 relay only checks
-that `cert_chain[0]` and `root_ca` parse (`relay/cmd/relay/main.go:158-168`,
+that `cert_chain[0]` and `root_ca` parse (`relay/cmd/relay/main.go:162-167`,
 `relay/state/state.go:62-91`). A coordinator MUST therefore send a consistent result; a stricter
 client is compatible.
 
@@ -317,7 +317,7 @@ coordinator_key` (`client/state/state.go:48-52`), plus `enrolled=true, up=true`;
 
 ## 5. Approval on the coordinator (normative)
 
-Source: `server/coord/enroll.go:150-265`, `server/web/web.go:526-580`, `server/web/static/app.js:184-216`.
+Source: `server/coord/enroll.go:150-265`, `server/web/web.go:526-580`, `server/web/static/app.js:184-210`.
 
 ### 5.1 Device page `GET /device?code=<user_code>`
 
@@ -363,14 +363,14 @@ All in one store transaction with audit action `node.enroll` and actor
      `relay service user (no sign-in)`, `enroll_tranches = [relay tranche id]`); if it exists
      without the relay tranche in `enroll_tranches`, the id is appended
      (`server/coord/relay.go:95-111`). `svc-relay` can never hold credentials
-     (`server/db/db.go:195-197`), so it can never sign in.
+     (`server/db/db.go:193-195`), so it can never sign in.
    - Any other tranche: the tranche id MUST be in the approver's `enroll_tranches` →
      else `you may not enroll nodes into tranche "<t>"; ask an admin`. This applies to admins too
      (role `admin` does not bypass it). The owner is the approver.
 4. **Name collision:** if **any** node (any tranche, any status) already has `name` →
    `a node named "<n>" already exists; pick another name (subspace up --name)`. There is no
    automatic re-naming or replacement; re-enrolling a machine under its old name requires an admin
-   to delete the old node first (`hyperspace node delete`, `server/hostctl/commands.go:245-268`).
+   to delete the old node first (`hyperspace node delete`, `server/hostctl/commands.go:247-269`).
 5. **IPv4 allocation** (non-relay only, `server/coord/coord.go:261-282`): the lowest address
    in the tranche's `subnet4` that is neither the network address nor the broadcast (last)
    address nor any existing node's `mesh_ip4` (all tranches). None free →
@@ -410,7 +410,7 @@ gets 403. 401 without a session.
   runs `subspace logout` (fresh keys, §2) then `subspace up` (`client/daemon/daemon.go:688-701`).
   After a sync 401 the client tells the user to run `subspace up` again
   (`client/daemon/daemon.go:364-367`).
-- A relay refuses `relay enroll` while `identity.json` exists (`relay/cmd/relay/main.go:107-112`).
+- A relay refuses `relay enroll` while `identity.json` exists (`relay/cmd/relay/main.go:108-113`).
 - Name and WireGuard key uniqueness (§5.3) apply across the whole mesh, including disabled and
   quarantined nodes.
 
@@ -749,7 +749,7 @@ old; **mTLS** = node certificate (`03`). "JSON API" = §7.4/§7.5 rules.
 | GET | `/device?code=` | session | Enrollment approval page (§5.1). |
 | GET | `/ssh-approve?id=` | session | SSH touch-approval page; no session → 303 `/?next=…`; unknown/expired/not yours → 404 (`09-ssh.md`). |
 | GET | `/zp/authorize?host=&state=&return=` | session | Zeropoint route sign-in (`11-zeropoint.md`): no session → 303 `/?next=<escaped request URI>`; `return` not starting with `/` (or starting `//`) becomes `/`; refusal → 403 error page; success → 200 auto-submitting form POST to the route callback with fields `assertion`, `state`, `return`, CSP `form-action https://<host>`. |
-| GET | `/static/{file}` | none | `app.js`, `app.css`, `zp.js` (embedded files). |
+| GET | `/static/{file}` | none | `app.js`, `app.css`, `zp.js` (embedded files, served by Go `http.FileServerFS`; `GET /static/` itself returns a directory listing of them). |
 | GET | `/healthz` | none | 200 `ok\n`. |
 | POST | `/api/register/begin` | none (token) JSON API | `{"token"}` → `{"ceremony","publicKey":CreationOptions}`. Invalid link 400; after cutoff 403. |
 | POST | `/api/register/finish` | none (token) JSON API | `{"token","ceremony","credential","nickname"}` → `{"ok":true,"credential":"<credential row id>"}`; consumes the link. The nickname (rules as `/api/keys/rename`) is checked **before** the ceremony is taken, so a bad nickname (400) leaves the ceremony usable. The link is re-validated inside the store transaction and MUST be the one the ceremony began with (else 400 invalid link). Audit action `credential.register`. |

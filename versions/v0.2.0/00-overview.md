@@ -222,7 +222,7 @@ IPv6 prefix.
 | node | `<node>.<tranche>.<mesh_domain>` | `server/coord/netmap.go:29-31` |
 | relay identity | `<relay>.relay.<mesh_domain>` | same rule, tranche `relay` |
 | service | `<service>.<node>.<tranche>.<mesh_domain>` | `server/coord/nodeapi.go:309` |
-| route (public) | `<route host>.<gate_domain>` | `server/coord/gate.go:44-45` |
+| route (public) | `<route host>.<gate_domain>` | `server/coord/gate.go:44` |
 | relay endpoint (public) | `<anything>.<relay_domain>` or IP literal | §5.2 |
 
 Node names are unique mesh-wide (all tranches), enforced at enrollment approval

@@ -44,7 +44,7 @@ Source: `server/coord/gate.go:46-96`, `server/coord/nodeapi.go:34`.
 
   Otherwise the coordinator returns 403.
 
-Note: a tranche created with `gate` is always `exposed` (`server/coord/coord.go:160`).
+Note: a tranche created with `gate` is always `exposed` (`server/coord/coord.go:159-160`).
 
 | Status | Body |
 |---|---|
@@ -155,7 +155,7 @@ Zeropoint reads only `gate` and `error` (`zeropoint/cmd/zeropoint/main.go:82-95`
 
 **Daemon obligations:**
 
-1. On `gate`, call `POST /api/v1/node/gate` with the node certificate. v0.2.0 uses a 20 s timeout and sends no
+1. On `gate`, call `POST /api/v1/node/gate` with the node certificate. v0.2.0 uses a 20 s timeout and keeps no
    cache, so every call goes to the coordinator.
 2. Return the decoded `GateConfig` unchanged. Every field in §2.1 and §2.2 must survive the round trip.
 3. On non-200 responses, return the error text as `coordinator: <error> (HTTP <code>)`.

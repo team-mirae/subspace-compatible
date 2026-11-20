@@ -105,7 +105,7 @@ A *PortSet* maps protocol → sorted list of disjoint, non-adjacent inclusive ra
 - `Ranges()`: protocols in lexicographic order (`"tcp"` before `"udp"`), then ranges in
   ascending order. **An empty set yields no ranges** (Go nil slice).
 
-Vectors (`core/policy/policy_test.go:172-190`): `{tcp 10, tcp 11, tcp 5-9, udp 53}` →
+Vectors (`core/policy/policy_test.go:163-179`): `{tcp 10, tcp 11, tcp 5-9, udp 53}` →
 `[tcp 5-11, udp 53-53]`; that ∩ `{tcp 8-100}` → `[tcp 8-11]`.
 
 ### 2.4 Tranche ceiling (`core/policy/policy.go:181-195`)
@@ -438,7 +438,7 @@ Quarantined example (compact):
 
 ## 9. Worked examples
 
-World (from `core/policy/policy_test.go:17-43`, node ids = names, mesh domain
+World (from `core/policy/policy_test.go:17-45`, node ids = names, mesh domain
 `mesh.example.net`): tranches `core` (level 0), `cloud` (1, routable), `edge` (2, exposed,
 routable), `gate` (3, exposed, gate). Users alice, bob, svc, all active; group `ops` =
 {alice, bob}. Nodes: alice owns `mac` (core), `vps` (cloud), `web`, `web2` (edge); bob owns
@@ -462,7 +462,7 @@ routable), `gate` (3, exposed, gate). Users alice, bob, svc, all active; group `
 Search domains: mac → `cloud.…, core.…, edge.…`; vps → `cloud.…, edge.…`; web → `edge.…`.
 Policy-test vectors (`Check(src,dst,"tcp",443)`): mac→vps allowed; mac→web allowed;
 vps→mac `ceiling`; web→vps `ceiling`; web→web2 allowed; zp→zp2 `ceiling`; zp→web
-`ceiling`; vps→bobvps `owner-scope` (`core/policy/policy_test.go:45-66`).
+`ceiling`; vps→bobvps `owner-scope` (`core/policy/policy_test.go:47-69`).
 
 ### 9.2 Pinhole `edge → vps tcp/9090` (expires in 1 h)
 
@@ -471,7 +471,7 @@ with `may_open: true`, `ports: [tcp 9090-9090]`, a DNS record for vps and search
 `cloud.…`; vps's map lists web (`may_open: true`, ports all) **and** an inbound rule from
 web for `[tcp 9090-9090]`. tcp/9091 stays closed (`ceiling`). If the pinhole pointed at
 bobvps instead, web→bobvps is denied at `owner-scope` (no rule grants alice bob's node).
-At `expires_at` the pinhole stops counting (`core/policy/policy_test.go:68-87`).
+At `expires_at` the pinhole stops counting (`core/policy/policy_test.go:71-90`).
 
 ### 9.3 Route `gate tranche → web tcp/8080`, active, review in 1 h
 
@@ -480,13 +480,13 @@ svc anything on alice's node. zp's map: peer web, `may_open: true`, `ports: [tcp
 DNS record `web.edge.…`, search domains `edge.…, gate.…`; no inbound rule. web's map:
 peers zp and zp2 as reply-only (`may_open: false`, no DNS) with inbound rules
 `[tcp 8080-8080]` from each; zp→web tcp/8081 denied. A disabled route grants nothing
-(`core/policy/policy_test.go:89-107`).
+(`core/policy/policy_test.go:92-109`).
 
 ### 9.4 Group rule `group:ops → user:bob [tcp 22, tcp 8000-8100]`
 
 `Grants(vps, bobvps)` = `[tcp 22-22, tcp 8000-8100]` (two ranges, tcp/8101 denied).
 `Grants(bobvps, vps)` = ∅ (no rule targets alice's nodes for bob), so bobvps sees vps as
-reply-only with an inbound rule for those ports (`core/policy/policy_test.go:109-120`).
+reply-only with an inbound rule for those ports (`core/policy/policy_test.go:111-121`).
 
 ### 9.5 Inactivity and restriction
 
@@ -496,7 +496,7 @@ reply-only with an inbound rule for those ports (`core/policy/policy_test.go:109
 - mac `restrict_scope = "tranche:edge"`: mac→vps ∅ (step `restriction`), so vps is no
   longer in mac's map at all (vps→mac is ∅ by ceiling); mac→web still all.
 - alice suspended: all of alice's nodes are inactive
-  (`core/policy/policy_test.go:122-146`).
+  (`core/policy/policy_test.go:123-146`).
 
 ### 9.6 Managed SSH port (`server/coord/coord_test.go:518-577`)
 
@@ -671,7 +671,7 @@ table inet subspace {
 }
 ```
 
-(A single port compiles to an equality match, `1-65535` to no port match.) Before the
+(A single port compiles to an equality match; any other port list, including `1-65535`, to an anonymous interval set. Only `0-65535` would compile to no port match, and map ranges never include port 0.) Before the
 first map the table is installed with no allow rules.
 
 **Interop notes — userspace vs kernel differences (both are v0.2.1 behaviour):**

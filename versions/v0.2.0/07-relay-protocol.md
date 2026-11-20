@@ -728,7 +728,7 @@ without new handshakes.
   itself when the peer appears there. Sockets of peers no longer in the map are closed.
 - No punching and no Mapped/NAT reporting on this datapath.
 
-**PQ messages** (both datapaths, `daemon.go:426-431,1078-1081,1102-1111`): each peer's PQ
+**PQ messages** (both datapaths, `daemon.go:426-431,1079-1080,1101-1110`): each peer's PQ
 endpoint list starts with its virtual PQ address (`…:2`); PQ frames addressed there are sent as
 `Data(channel 2)` via `RelayFor(peer)`, and Deliver(channel 2) is injected into the PQ exchange as
 coming from the source's virtual PQ address. PQ framing is in `06-pq-psk.md`.
