@@ -12,8 +12,7 @@ lists what changed; for earlier changes see [v0.4.0](../v0.4.0/README.md#4-chang
 [v0.3.3](../v0.3.3/README.md#4-changes-since-v021).
 
 **Release status:** the coordinator (`hyperspace`) runs v0.4.1 (deployed 2026-11-21 06:31Z,
-replacing v0.3.0). The v0.4.1 **client** has not been signed or published yet; nodes are offered
-v0.4.0. This directory describes the v0.4.1 code; §1 gives the reproducible build hashes.
+replacing v0.3.0), and the v0.4.1 client is published (signed manifest, `created` 2026-11-21T06:40:48Z).
 
 ## 1. Release identity
 
@@ -21,11 +20,12 @@ v0.4.0. This directory describes the v0.4.1 code; §1 gives the reproducible bui
 |---|---|
 | Version string | `v0.4.1` (linked into `core.Version`) |
 | Upstream commit | `4d703c0` ("store: leave empty tables out of snapshots so a new table doesn't block rollback") |
-| Released | coordinator deployed 2026-11-21; client manifest **not yet signed or published** (see [10](10-release-and-update.md) §7.2) |
+| Released | 2026-11-21: coordinator deployed 06:31Z; signed client manifest (Ed25519 + ML-DSA-65, `created` 2026-11-21T06:40:48Z), see [10](10-release-and-update.md) |
 | Toolchain | Go 1.27.1, `CGO_ENABLED=0`, `-trimpath -buildvcs=false -ldflags "-s -w -X github.com/team-mirae/subspace/core.Version=v0.4.1"` |
 | Git tag | none (the latest upstream tag is `v0.1.4`) |
 
-Builds of commit `4d703c0` with the flags above. The deployed coordinator binary (linux/arm64)
+Reproducibility was verified: building commit `4d703c0` with the flags above gives `subspace`
+binaries byte-identical to the signed release, and the deployed coordinator binary (linux/arm64)
 is byte-identical to the `hyperspace` linux/arm64 build below.
 
 | Binary | Platform | SHA-256 |
@@ -58,7 +58,7 @@ is byte-identical to the `hyperspace` linux/arm64 build below.
 | 13 | [Coordinator internals](13-coordinator-internals.md) | Data model, store and journal, `init`, migrations, admin commands, KEK, ACME, background jobs, IP allocation |
 | — | [vectors/pqpsk](vectors/pqpsk/) | Deterministic PQ PSK test-vector generator (v1, v2, InitAuth) and expected output |
 | — | [vectors/relayproto](vectors/relayproto/) | Independent builder for every `relayproto` v2 frame and the punch key, checked against upstream |
-| — | [../v0.4.0/vectors/release](../v0.4.0/vectors/release/) | The latest signed manifest (v0.4.0) and both signatures; v0.4.1 is not yet signed |
+| — | [vectors/release](vectors/release/) | The real signed v0.4.1 manifest and both signatures |
 
 ## 3. What to read to build one component
 

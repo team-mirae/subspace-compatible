@@ -59,12 +59,10 @@ v0.4.1's `releasetool manifest` writes the manifest as follows (`scripts/release
 - `files` are in directory-name order (`os.ReadDir` sorts). Only directories named `<os>-<arch>` that contain a
   `subspace` file are included.
 
-The v0.4.1 client manifest has **not been signed or published yet** (the coordinator runs
-v0.4.1; the latest published client is v0.4.0). When it is, it has this shape (`created` is the
-signing time; hashes and sizes are those of §7.2):
+The signed v0.4.1 manifest (exact bytes, with both signatures, in [`vectors/release/`](vectors/release/)):
 
 ```json
-{"version":"v0.4.1","created":"<signing time>","files":[{"os":"darwin","arch":"arm64","name":"subspace","sha256":"c6393c2e7ceed7c2cac7288af643c99be0699e432eaa67455f6f70de90075e6a","size":8025234},{"os":"linux","arch":"amd64","name":"subspace","sha256":"0dd2327f1bdd30b5900fba56320860d5216c8911c3d5d342e1aa066f681865f7","size":8687776},{"os":"linux","arch":"arm64","name":"subspace","sha256":"c3483c84d9aea27f0d81a70aa2c06fe9827bdf3023da63a9bfd41d856a16339b","size":7995552}]}
+{"version":"v0.4.1","created":"2026-11-21T06:40:48Z","files":[{"os":"darwin","arch":"arm64","name":"subspace","sha256":"c6393c2e7ceed7c2cac7288af643c99be0699e432eaa67455f6f70de90075e6a","size":8025234},{"os":"linux","arch":"amd64","name":"subspace","sha256":"0dd2327f1bdd30b5900fba56320860d5216c8911c3d5d342e1aa066f681865f7","size":8687776},{"os":"linux","arch":"arm64","name":"subspace","sha256":"c3483c84d9aea27f0d81a70aa2c06fe9827bdf3023da63a9bfd41d856a16339b","size":7995552}]}
 ```
 
 ### 1.3 Signed bundle
@@ -149,9 +147,8 @@ equal `size`, and the lowercase hex SHA-256 MUST equal `sha256` (exact string co
 **Interop note:** the hash comparison is a case-sensitive string compare. A manifest with uppercase hex passes
 `Verify` (length 64) but never matches any binary.
 
-**Test vector:** the latest signed manifest is v0.4.0's, in
-[`../v0.4.0/vectors/release/`](../v0.4.0/vectors/release/) (manifest, `manifest.sig.ed25519`
-64 bytes, `manifest.sig.mldsa65` 3309 bytes); the release format and keys are unchanged. With the
+**Test vector:** [`vectors/release/`](vectors/release/) holds the signed v0.4.1 manifest and
+both raw signatures (`manifest.sig.ed25519`, 64 bytes; `manifest.sig.mldsa65`, 3309 bytes). With the
 compiled-in keys of §2 both signatures MUST verify, and a verifier MUST reject the bundle after
 any single bit of either signature or of the manifest is flipped.
 
@@ -391,8 +388,8 @@ Without an explicit version, `core.Version` defaults to `dev` (`core/core.go:12`
 
 ### 7.2 v0.4.1 client hashes
 
-Built from commit `4d703c0` with `scripts/release.sh v0.4.1`, i.e. `core.Version=v0.4.1`. Not yet
-signed or published; these are the reproducible build outputs a v0.4.1 manifest will list:
+Built from commit `4d703c0` with `scripts/release.sh v0.4.1`, i.e. `core.Version=v0.4.1`. The values are
+those of the signed v0.4.1 manifest in [`vectors/release/`](vectors/release/):
 
 | Platform | SHA-256 | Size (bytes) |
 |---|---|---|

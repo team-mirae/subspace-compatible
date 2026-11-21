@@ -25,8 +25,8 @@ release; a new release gets a new directory, with its changes summarized in its 
 
 | Version | Status | Source commit | Directory |
 |---|---|---|---|
-| v0.4.1 | Coordinator deployed 2026-11-21; client **not yet published** | `4d703c0` | [`versions/v0.4.1/`](versions/v0.4.1/) |
-| v0.4.0 | Released (signed manifest, 2026-11-21) — **latest client release** | `d34ab5b` | [`versions/v0.4.0/`](versions/v0.4.0/) |
+| v0.4.1 | Released (signed manifest, 2026-11-21; coordinator deployed) — **latest** | `4d703c0` | [`versions/v0.4.1/`](versions/v0.4.1/) |
+| v0.4.0 | Released (signed manifest, 2026-11-21) | `d34ab5b` | [`versions/v0.4.0/`](versions/v0.4.0/) |
 | v0.3.3 | Released (signed manifest, 2026-11-21) | `b5a5b7a` | [`versions/v0.3.3/`](versions/v0.3.3/) |
 | v0.2.1 | Released (signed manifest, 2026-11-20) | `0193685` | [`versions/v0.2.1/`](versions/v0.2.1/) |
 | v0.2.0 | Released (signed manifest, 2026-11-20) | `48b692a` | [`versions/v0.2.0/`](versions/v0.2.0/) |
