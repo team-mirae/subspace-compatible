@@ -1,0 +1,1008 @@
+<!-- SPDX-License-Identifier: BSD-2-Clause -->
+
+# 04 — Network maps, policy and enforcement
+
+Release: **v0.4.0** (snapshot commit d34ab5b). Copyright (c) 2026, Mirae Research.
+
+This document specifies:
+
+- **Part A (coordinator):** the policy model and the exact algorithm by which the
+  coordinator builds each node's `NetMap` — peer visibility, the downhill flow rule,
+  pinholes and routes, owner scope, node restriction, `may_open`, `ports`, inbound rules
+  (including the SSH port mapping), DNS records and search domains, endpoint candidates
+  (including relay-observed mappings), revoked serials, quarantine, relays and tickets.
+- **Part B (wire):** the `NetMap` JSON schema.
+- **Part C (client):** exactly how a client applies a map — which maps it accepts, which
+  WireGuard peers it configures, endpoint choice, the inbound packet filter (stateful
+  semantics on both datapaths, destination check, revocation of established flows), the
+  mesh DNS stub and OS DNS installation.
+
+Transport, signing, versions and leases of maps are in [03-node-api.md](03-node-api.md) §5–§6.
+WireGuard details are in [05-datapath.md](05-datapath.md); the PQ exchange in
+[06-pq-psk.md](06-pq-psk.md); relay use, tickets and path selection in
+[07-relay-protocol.md](07-relay-protocol.md).
+
+Source citations are relative to the snapshot root. Conventions (JSON encodings, RFC 2119)
+are as in 03 §1.
+
+---
+
+# Part A — Coordinator
+
+## 1. Inputs
+
+A map is built from one consistent read of the store plus a copy of the in-memory live
+state of every node (`server/coord/coord.go:62-91,262-281,366-374`):
+
+| Input | Content (store tables; see 13 for full schemas) |
+|---|---|
+| Tranches | `id, name, level (0–1000, 0 = most trusted), exposed, routable, gate, relay, subnet4, subnet6, last_ip4` |
+| Users | `id, username, status (active \| suspended)` |
+| Nodes | `id, owner_user_id, tranche_id, name, mesh_ip4, mesh_ip6, wg_pubkey, mlkem_static_pubkey, node_cert_serial, node_cert_not_after, service_certs[], revoked_certs[], restrict_scope, key_expires_at, status (active \| disabled \| quarantined)` |
+| Groups | `id, name, members[] (user ids)` |
+| Policy | one row: `rules[]` (§2) |
+| Pinholes | `from_node_id \| from_tranche_id, to_node_id, ports[], expires_at` |
+| Routes | `gate_node_id \| gate_tranche_id, target_node_id, target_port, status (active \| disabled), review_at` |
+| Relays | `node_id, priority, endpoints[], serves[], status` |
+| Live state | per node, from its last sync (03 §5.3): `endpoints, public, wg_port, pq_port, ssh_port, observed, mapped, nat, client_version` |
+| Now | coordinator clock, UTC |
+
+`service_certs[]` and `revoked_certs[]` are lists of `{serial (hex), not_after}`
+(`core/model/model.go:347-354,373-406`); they feed `revoked_serials` only (§4).
+
+`mesh_ip6` and `subnet6` are still never assigned by v0.4.0 (no code path sets them except
+clearing `mesh_ip6` on tranche moves, `server/hostctl/commands.go:330`); every IPv6 field
+below is therefore absent in practice but MUST be handled as specified if present.
+
+*(Informative.)* Since v0.3.0 the coordinator hands out a tranche's IPv4 addresses round
+robin from the last one handed out (`last_ip4`; on older tranches from the highest address
+in use), so a deleted node's address — for which peers may still hold flows or rules — is not
+reused until the subnet wraps (`server/coord/coord.go:286-329`). v0.2.1 reused the lowest
+free address.
+
+## 2. Policy model
+
+### 2.1 Definitions (`core/policy/policy.go:132-148`)
+
+- **Active(n)** ⇔ `n.status == "active"` ∧ `now < n.key_expires_at` ∧ the owner user exists
+  ∧ `owner.status == "active"`. (Quarantined, disabled, owner-suspended, owner-missing and
+  key-expired nodes are all *not active*.)
+- **IsRelay(n)** ⇔ n's tranche exists and has `relay = true`. Relays are never mesh peers:
+  no flow, pinhole or route involves them.
+
+### 2.2 Rules (`core/policy/policy.go:28-106`)
+
+Stored form (JSON, field names exact):
+
+| JSON | Type | Meaning |
+|---|---|---|
+| `from` | string | subject: `"*"`, `"user:<user id>"`, `"group:<group id>"` |
+| `to` | string | target: `"*"`, `"self"`, `"user:<id>"`, `"group:<id>"`, `"node:<id>"`, `"tranche:<id>"` |
+| `ports` | []PortRange | non-empty; each `{proto: "tcp"\|"udp", from ≥ 1, to ≥ from}` |
+| `ssh_as` | []string, omitempty | SSH principals (09) |
+| `require_touch` | bool, omitempty | SSH touch requirement (09) |
+| `ssh_forwarding` | bool, omitempty | **new in v0.3.0:** SSH certificates for this rule's `ssh_as` principals carry agent, X11 and port forwarding (09). Validation rejects `ssh_forwarding: true` without `ssh_as` (`core/policy/policy.go:71-73`). |
+
+`ssh_forwarding` affects SSH certificate issuance only; it never enters map computation.
+
+The default policy (created at init) is one rule: `{"from":"*","to":"self","ports":[{"proto":"tcp","from":1,"to":65535},{"proto":"udp","from":1,"to":65535}]}`
+— every user reaches all of their own nodes on all ports (`core/policy/policy.go:51-57`).
+Admins edit a *named* form (`user:alice`, `tcp/22`, `udp/53-54`, `tcp/*`, `*`, plus the
+same `ssh_as`, `require_touch`, `ssh_forwarding` fields) that the coordinator resolves to ids
+(`server/coord/policynames.go`; see 13). Rules are evaluated as a set: order does not matter,
+grants are unioned.
+
+**Subject match** `subjectMatches(ref, userID)` (`core/policy/policy.go:159-169`):
+`"*"` → true; `"user:X"` → `X == userID`; `"group:G"` → the first group in the group list
+with id `G` contains `userID`; anything else → false.
+
+**Target match** `targetMatches(ref, src, dst)` (`core/policy/policy.go:171-187`):
+
+| ref | true when |
+|---|---|
+| `*` | always |
+| `self` | `dst.owner == src.owner` |
+| `user:X` | `dst.owner == X` |
+| `group:G` | `dst.owner` is a member of group G |
+| `node:X` | `dst.id == X` |
+| `tranche:X` | `dst.tranche_id == X` |
+| other | false |
+
+### 2.3 Port sets (`core/policy/ports.go`)
+
+A *PortSet* maps protocol → sorted list of disjoint, non-adjacent inclusive ranges.
+
+- `Add(r…)`: insert, sort by `from`, and merge any range whose `from ≤ previous.to + 1`
+  (so adjacent ranges merge: `5-9` ∪ `10-11` = `5-11`; `1-65534` ∪ `65535` = `1-65535`).
+- `Union(p, q)`, `Intersect(p, q)` (per protocol, pairwise `[max(from), min(to)]` when
+  non-empty, then normalized), `Empty`, `Contains(proto, port)`.
+- `Ranges()`: protocols in lexicographic order (`"tcp"` before `"udp"`), then ranges in
+  ascending order. **An empty set yields no ranges** (Go nil slice).
+
+Vectors (`core/policy/policy_test.go:172-188`): `{tcp 10, tcp 11, tcp 5-9, udp 53}` →
+`[tcp 5-11, udp 53-53]`; that ∩ `{tcp 8-100}` → `[tcp 8-11]`.
+
+### 2.4 Tranche ceiling (`core/policy/policy.go:189-205`)
+
+`ceilingOpen(src, dst)`, with `S` = src's tranche, `D` = dst's tranche:
+
+1. S or D missing → closed.
+2. `S == D` and `S.gate` → closed (gate nodes never talk to each other).
+3. `S == D` → open.
+4. `S.level < D.level` → open (more trusted may open to less trusted).
+5. otherwise → closed. This includes **two different tranches with equal level**, in both
+   directions.
+
+### 2.5 Exceptions (`core/policy/policy.go:207-228`)
+
+For a pair (src, dst):
+
+- **pinhole ports** = ∪ `p.ports` over pinholes with `p.to_node_id == dst.id` ∧
+  `now < p.expires_at` ∧ (`p.from_node_id == src.id` ∨
+  (`p.from_tranche_id ≠ ""` ∧ `p.from_tranche_id == src.tranche_id`)).
+- **route ports** = ∪ `{tcp r.target_port}` over routes with `r.target_node_id == dst.id` ∧
+  `r.status == "active"` ∧ `now < r.review_at` ∧ (`r.gate_node_id == src.id` ∨
+  (`r.gate_tranche_id ≠ ""` ∧ `r.gate_tranche_id == src.tranche_id`)). Routes are always
+  TCP.
+
+### 2.6 Owner scope and restriction
+
+- **ownerScope(src, dst)** = ∪ `rule.ports` over rules with
+  `subjectMatches(rule.from, src.owner)` ∧ `targetMatches(rule.to, src, dst)`
+  (`core/policy/policy.go:230-239`).
+- **restricted(src, dst)** ⇔ `src.restrict_scope ≠ ""` ∧ no comma-separated, whitespace-trimmed
+  element `t` of it satisfies `targetMatches(t, src, dst)` (`core/policy/policy.go:241-251`).
+  It can only narrow.
+
+### 2.7 Grants — the single source of truth
+
+`Grants(src, dst)` = the set of ports src may **open new connections** to on dst
+(`core/policy/policy.go:253-265`):
+
+```
+if src.id == dst.id or !Active(src) or !Active(dst) or IsRelay(src) or IsRelay(dst)
+   or restricted(src, dst):
+    return ∅
+pin, route := exceptions(src, dst)
+owner := ownerScope(src, dst) ∪ route          # a route is its own owner grant
+if ceilingOpen(src, dst): return owner
+return owner ∩ (pin ∪ route)                    # exceptions lift the ceiling only for their ports
+```
+
+A coordinator MUST compute exactly this set. Consequences: a pinhole never grants
+anything by itself (owner scope must also cover the port); a route grants its TCP port
+even when no rule covers it; nothing lifts restriction or inactivity.
+
+`Check(src, dst, proto, port)` (`core/policy/policy.go:267-301`) is the explanatory
+single-port form used by `hyperspace policy test` (informative): it returns the first
+failing step of `inactive → relay → ceiling → owner-scope → restriction`, else
+`allowed`. Its allow/deny result equals `Grants(src,dst).Contains(proto, port)`.
+
+### 2.8 SSH port mapping (`server/coord/netmap.go:267-276`)
+
+SSH is authorized as `tcp/22` wherever the target's managed sshd actually listens. With
+`port` = the target node's live `ssh_port`:
+
+```
+withSSHPort(g, port) = g                       if port == 0 or port == 22 or !g.Contains(tcp, 22)
+                     = g ∪ {tcp port..port}     otherwise
+```
+
+It is applied after `Grants`, to both directions of every pair (§5 step 2). If the target
+has not synced since the coordinator started, its `ssh_port` is unknown (0) and no
+mapping happens.
+
+## 3. Map header and `self` (`server/coord/netmap.go:35-64`)
+
+For the requesting node `self` at version `V` (03 §5.5):
+
+1. If `self` does not exist → error (sync answers 500). If self's tranche is the relay
+   tranche → error ("relays are not mesh peers…"; sync already answered 403 before).
+2. `version = V`; `issued = now` (UTC); `lease_expires = now + 24 h`
+   (`api.NetMapLeaseValid`, `core/api/api.go:47`); `mesh_domain = mesh_domain`.
+3. `self = {node_id, name, fqdn = <name>.<tranche name>.<mesh_domain>, tranche = tranche
+   name, tranche_level, exposed, owner = owner's username, mesh_ip4, mesh_ip6, prefix4 =
+   tranche subnet4, key_expires_at, public_addr = self's live public address (absent if no
+   live state)}`.
+4. `peers = []`, `inbound = []`, `dns = [{name: self.fqdn, addr: self.mesh_ip4}]`,
+   `search_domains = []` (always arrays, never `null`). Zone set
+   `Z = {<self tranche>.<mesh_domain>}`.
+
+**`issued` monotonicity.** v0.4.0 clients ignore a map whose `issued` is earlier than the
+map they currently hold (§10). A coordinator MUST therefore never issue a node a map with an
+`issued` earlier than one it issued that node before; v0.4.0 uses the wall clock (`now`), so
+the coordinator's clock MUST NOT step backwards (see the interop note in §10).
+
+## 4. Revoked serials and quarantine (`server/coord/netmap.go:66-71,277-304`)
+
+1. `revoked_serials` = the sorted (ascending, as strings), de-duplicated union of:
+   - for **every node in the store that is not Active** (including relays, and including
+     `self` if self is not active): its `node_cert_serial` if non-empty (regardless of its
+     expiry), and the serial of each entry of its `service_certs` with `now < not_after`;
+   - for **every node** (active or not): the serial of each entry of its `revoked_certs`
+     with `now < not_after`. These are certificates retired before expiry because the node's
+     owner or tranche changed (`node transfer`, `node demote`, or a renewal into a new
+     identity; `core/model/model.go:392-406`, `server/coord/nodeapi.go:303-309`).
+
+   Omitted when empty. Serials are lowercase hex without leading zeros (Go
+   `big.Int.Text(16)` of the certificate serial). The same list is sent to relays
+   (`RelaySyncResponse.revoked_serials`, 08) and zeropoint (`GateConfig.revoked_serials`, 11)
+   (`server/coord/gate.go:73`, `server/coord/relay.go:172`).
+2. If **self is not Active** (quarantined, disabled, owner suspended, keys expired):
+   set `quarantined = true` and return the map now: no peers, no inbound rules, DNS with
+   only the self record, empty search domains, no relays, no tickets.
+
+v0.2.1 listed only the `node_cert_serial` of inactive nodes. Service certificates were not
+recorded by the coordinator before v0.3.0, so certificates issued by a v0.2.x coordinator
+are never listed.
+
+## 5. Peers, inbound rules and DNS (`server/coord/netmap.go:72-124`)
+
+Iterate over all nodes **sorted by node id** (byte-wise string order), skipping self and
+relay-tranche nodes. For each `other`:
+
+1. `out = Grants(self, other)`, `in = Grants(other, self)`.
+2. `out = withSSHPort(out, other.ssh_port)`, `in = withSSHPort(in, self.ssh_port)`
+   (live ssh ports; 0 if unknown).
+3. If `out` and `in` are both empty: **skip** — the node is invisible (no key, address,
+   name or endpoint is disclosed).
+4. Append a peer:
+
+   | Field | Value |
+   |---|---|
+   | `node_id`, `name` | other's |
+   | `fqdn` | `<other name>.<other tranche name>.<mesh_domain>` |
+   | `tranche` | other's tranche name |
+   | `wg_pubkey`, `mlkem_static_pubkey` | other's keys (32 bytes; 1184 bytes ML-KEM-768 encapsulation key) |
+   | `mesh_ip4`, `mesh_ip6` | other's addresses |
+   | `may_open` | `!out.Empty()` |
+   | `ports` | `out.Ranges()` (absent when `may_open` is false) |
+   | `endpoints` | `candidates(other)` (§6), only if other has live state |
+   | `pq_port`, `ssh_port`, `client_version` | other's live values, only if it has live state (else 0 / absent / absent) |
+
+   `client_version` is what the peer reported on its last sync after sanitizing: since
+   v0.3.0 a value that is not 1–64 characters of (case-insensitively) `a-z 0-9 . - + _` is
+   stored as empty and therefore omitted (`server/coord/enroll.go:108-115`,
+   `server/coord/nodeapi.go:184`).
+
+   A peer with `may_open = false` is a **reply-only** peer: it is configured so that
+   replies to connections *it* opens can flow, but self may not open anything to it.
+5. If `in` is non-empty, append an inbound rule
+   `{peer: other.id, sources: [other.mesh_ip4/32] (+ [other.mesh_ip6/128] if valid), ports: in.Ranges()}`.
+6. If `may_open`: append the DNS record `{name: peer.fqdn, addr: other.mesh_ip4}` and add
+   `<other tranche>.<mesh_domain>` to `Z`. Reply-only peers get **no** DNS record (a node
+   cannot resolve names it may not reach). Only IPv4 records are ever produced.
+
+Then `search_domains` = `Z` sorted ascending.
+
+Ordering guarantees: `peers` and `inbound` follow node-id order; `dns` is the self record
+followed by may-open peers in node-id order; `search_domains`, `revoked_serials` sorted.
+A coordinator SHOULD produce the same orders (clients do not depend on them, but they make
+maps reproducible).
+
+## 6. Endpoint candidates
+
+Limits (`server/coord/netmap.go:20-27`): reported endpoints per node **16**; observed
+addresses per peer **8**, of which at most **2** from any one observer; candidates per peer
+**24**; observations accepted per sync **64**; relay-observed mappings per node **8**
+(`server/coord/nodeapi.go:203-207`).
+
+### 6.1 Live-state inputs (`server/coord/nodeapi.go:184-210`)
+
+From the peer's own sync (03 §5.3), each list deduplicated and kept in the node's order:
+
+- `endpoints`: IPv4-mapped addresses unmapped, then kept only if *usable* — valid, port ≠ 0,
+  not unspecified, multicast, loopback or link-local (`usableAddr`,
+  `server/coord/nodeapi.go:248-253`); at most 16. (v0.2.1 kept any valid address,
+  including loopback, link-local and port 0.)
+- `observed`: `{peer, addr}` pairs with `addr` unmapped and usable, `peer` non-empty and not
+  the reporting node; at most 64.
+- `mapped`: usable addresses (not unmapped); at most 8. `nat` ∈ {`""`, `"none"`,
+  `"endpoint-independent"`, `"symmetric"`, `"unknown"`}, anything else stored as `""`.
+- `public`: the source address of the sync request (unmapped), and `wg_port`.
+
+A change of a node's **effective** mapped candidates (§6.3 step 3) bumps the map version like
+any other live-state change (`server/coord/coord.go:333-347`); `mapped`/`nat` changes that
+don't alter them do not.
+
+### 6.2 Observed index (`server/coord/netmap.go:169-218`)
+
+Built once per map from all nodes' live state. Since v0.3.0 each observer contributes at
+most 2 addresses per peer and the 8 slots are filled **round robin across observers**, so
+one node cannot fill a peer's slots with addresses of its choosing:
+
+```
+per := {}                                  # peer id -> one address list per observer, in observer order
+for observer o in live-state node ids, sorted ascending:
+    skip unless o exists in the store, Active(o), !IsRelay(o)
+    mine := {}                             # peer id -> []AddrPort (≤ 2)
+    for ob in o.observed (in o's reported order):
+        p := node ob.peer; skip if p doesn't exist or p == o
+        skip if ob.addr already in mine[p] or len(mine[p]) >= 2
+        skip if Grants(o, p) and Grants(p, o) are both empty   # can't plant candidates for strangers
+        append ob.addr to mine[p]
+    for each p with a non-empty mine[p]: append mine[p] to per[p]
+idx := {}                                  # node id -> []AddrPort
+for each peer p in per:
+    for round in 0, 1:
+        for l in per[p] (observer order):
+            if round < len(l) and l[round] not in idx[p] and len(idx[p]) < 8:
+                append l[round] to idx[p]
+```
+
+(v0.2.1 took observations first come, first served, up to 8 per peer.)
+
+### 6.3 Candidate list (`server/coord/netmap.go:220-246`, `server/coord/coord.go:82-91`)
+
+```
+candidates(other) = dedupe, skip invalid, cap 24, in this order:
+    1. other's reported endpoints, in its order
+    2. idx[other] (addresses where permitted peers observed it)
+    3. other.mapped, in its order — only if other.nat == "endpoint-independent"   (new in v0.3.0)
+    4. other.public : other.wg_port      (only if public is valid and wg_port != 0)
+```
+
+Entries are not sorted and not filtered further (a reported endpoint may be private or
+IPv6). The coordinator MUST NOT reorder: the order is the peer's preference. Step 3 is the
+address relays observed for the node's own UDP socket (07): behind an endpoint-independent
+NAT that mapping is the same for every destination but need not keep the WireGuard port, so
+step 4's guess can miss it; behind a symmetric NAT mappings are per destination and are not
+offered. The public address in step 4 is correct behind 1:1 NAT (e.g. cloud elastic IPs) and
+lets peers detect "same NAT" (§12.4).
+
+**Interop note:** v0.4.0 clients report `mapped`/`nat` only when they run the userspace
+datapath (they discover the mapping from their WireGuard socket; `client/daemon/daemon.go:372-374`).
+Kernel-datapath nodes never get step-3 candidates. A v0.2.x coordinator ignores `mapped`
+entirely (no step 3) and uses the v0.2.1 first-come observed index.
+
+## 7. Relays and tickets
+
+### 7.1 Relays (`server/coord/netmap.go:142-167`)
+
+`relays` = every relay record with `status == "active"` whose node exists and is Active,
+and whose `serves` is empty or contains self's tranche id, as
+`{name: relay node name, node_id, identity: <name>.relay.<mesh_domain>, priority, endpoints: [{transport, host, port}]}`,
+sorted by `priority` ascending, then `name`. Omitted when empty.
+**Interop note:** a relay with no endpoints would be emitted with `"endpoints": null`; this is
+unreachable in v0.4.0 because the store refuses an `active` relay without endpoints (08 §3.1),
+but clients MUST tolerate it.
+
+### 7.2 Tickets (`server/coord/netmap.go:126-139`)
+
+`tickets` = `SignedTickets` over
+`{src_node: self.id, src_key: self.wg_pubkey, dsts: [peer.wg_pubkey for every peer in
+peers, reply-only included, in peer order] (always an array), issued: now, expires:
+lease_expires}`, signed with the coordinator's ticket key (07 for format and use). Omitted
+if the coordinator has no ticket key (stores that predate relays and have not run the
+relay migration).
+
+`revoked_serials` is used by v0.4.0 clients only to refuse relay TLS certificates (§12.3);
+peers are authenticated by their WireGuard keys, not certificates, so the list does not
+affect peer configuration. (No v0.2.x client uses the list.)
+
+### 7.3 Quarantined maps
+
+Summarized from §4: `quarantined: true`, `peers: []`, `inbound: []`,
+`dns: [self record]`, `search_domains: []`, no `relays`, no `tickets`; `self` (including
+`public_addr`) and `revoked_serials` are filled normally.
+
+### 7.4 Peers without live state
+
+After a coordinator restart, a peer that has not yet synced appears (if visible) with no
+`endpoints`, `pq_port: 0`, no `ssh_port`, no `client_version`. Its own sync then changes
+the live state and every node receives an updated map (03 §5.4).
+
+---
+
+# Part B — Wire schema
+
+## 8. `NetMap` JSON (`core/api/api.go:166-351`)
+
+The decoded `payload` of a `SignedNetMap` (03 §5.6). The schema is unchanged from v0.2.1;
+only the content of `endpoints` (§6.3) and `revoked_serials` (§4) changed.
+
+### 8.1 `NetMap`
+
+| JSON | Type | Presence | Meaning |
+|---|---|---|---|
+| `version` | uint64 | always | map version (03 §5.5) |
+| `issued` | time | always | build time (UTC); clients reject maps older than the current one (§10) |
+| `lease_expires` | time | always | `issued + 24 h`; fail closed after this |
+| `mesh_domain` | string | always | e.g. `"mesh.example.net"` |
+| `self` | `Self` | always | |
+| `peers` | []`Peer` | always (array) | |
+| `inbound` | []`InboundRule` | always (array) | new connections this node accepts |
+| `dns` | []`DNSRecord` | always (array) | names this node may resolve |
+| `search_domains` | []string | always (array) | tranche zones this node can see |
+| `revoked_serials` | []string | omitempty | lowercase hex serials (§4) |
+| `quarantined` | bool | omitempty | node may only talk to the coordinator |
+| `relays` | []`Relay` | omitempty | |
+| `tickets` | `SignedTickets` | omitempty | `{payload: base64, sig: base64}` (07) |
+
+### 8.2 `Self`
+
+| JSON | Type | Presence | Meaning |
+|---|---|---|---|
+| `node_id` | string | always | |
+| `name` | string | always | node label |
+| `fqdn` | string | always | `<name>.<tranche>.<mesh_domain>` |
+| `tranche` | string | always | tranche name |
+| `tranche_level` | int | always | |
+| `exposed` | bool | always | |
+| `owner` | string | always | owner's **username** |
+| `mesh_ip4` | Addr | always | |
+| `mesh_ip6` | Addr | omitzero | |
+| `prefix4` | Prefix | always | tranche subnet |
+| `key_expires_at` | time | always | |
+| `public_addr` | Addr | omitzero | address the coordinator saw this node's last sync from |
+
+### 8.3 `Peer`
+
+| JSON | Type | Presence | Meaning |
+|---|---|---|---|
+| `node_id`, `name`, `fqdn`, `tranche` | string | always | |
+| `wg_pubkey` | bytes (base64) | always | 32-byte Curve25519 key |
+| `mlkem_static_pubkey` | bytes (base64) | always | ML-KEM-768 encapsulation key (1184 bytes) |
+| `mesh_ip4` | Addr | always | |
+| `mesh_ip6` | Addr | omitzero | |
+| `endpoints` | []AddrPort | omitempty | candidates, preference order (§6.3) |
+| `pq_port` | uint16 | always | peer's PQ port; 0 = unknown |
+| `ssh_port` | uint16 | omitempty | peer's managed sshd port |
+| `client_version` | string | omitempty | peer's last reported release (sanitized, §5) |
+| `may_open` | bool | always | self may open connections to this peer |
+| `ports` | []PortRange | omitempty | ports self may open (informational; the peer enforces) |
+
+### 8.4 `InboundRule`, `DNSRecord`, `Relay`, `RelayEndpoint`, `PortRange`
+
+| Type | JSON fields |
+|---|---|
+| `InboundRule` | `peer` (node id, diagnostics only), `sources` ([]Prefix, always), `ports` ([]PortRange, always) |
+| `DNSRecord` | `name` (FQDN, no trailing dot), `addr` (Addr) |
+| `Relay` | `name`, `node_id`, `identity`, `priority` (uint32), `endpoints` ([]RelayEndpoint, no omitempty → `null` if nil) |
+| `RelayEndpoint` | `transport` (`"udp"` \| `"tls"`), `host` (name under `relay_domain` or IP literal), `port` (uint16) |
+| `PortRange` | `proto` (`"tcp"` \| `"udp"`), `from`, `to` (inclusive, uint16) (`core/model/model.go:446-450`) |
+
+### 8.5 Example (node `vps` in tranche `cloud`, default policy)
+
+```json
+{
+  "version": 4182,
+  "issued": "2026-11-20T03:04:05.123456Z",
+  "lease_expires": "2026-11-21T03:04:05.123456Z",
+  "mesh_domain": "mesh.example.net",
+  "self": {
+    "node_id": "b7q2…vps", "name": "vps", "fqdn": "vps.cloud.mesh.example.net",
+    "tranche": "cloud", "tranche_level": 1, "exposed": false, "owner": "alice",
+    "mesh_ip4": "10.97.0.1", "prefix4": "10.97.0.0/16",
+    "key_expires_at": "2027-05-19T03:04:05.123456Z", "public_addr": "203.0.113.7"
+  },
+  "peers": [
+    {
+      "node_id": "a1x9…mac", "name": "mac", "fqdn": "mac.core.mesh.example.net", "tranche": "core",
+      "wg_pubkey": "AAAA…AAA=", "mlkem_static_pubkey": "…",
+      "mesh_ip4": "10.96.0.1",
+      "endpoints": ["192.168.1.10:41820", "198.51.100.20:62011", "198.51.100.20:41820"],
+      "pq_port": 41821, "client_version": "v0.4.0",
+      "may_open": false
+    },
+    {
+      "node_id": "c4m0…web", "name": "web", "fqdn": "web.edge.mesh.example.net", "tranche": "edge",
+      "wg_pubkey": "…", "mlkem_static_pubkey": "…",
+      "mesh_ip4": "10.98.0.1", "pq_port": 41821, "ssh_port": 41822,
+      "may_open": true,
+      "ports": [{"proto": "tcp", "from": 1, "to": 65535}, {"proto": "udp", "from": 1, "to": 65535}]
+    }
+  ],
+  "inbound": [
+    {"peer": "a1x9…mac", "sources": ["10.96.0.1/32"],
+     "ports": [{"proto": "tcp", "from": 1, "to": 65535}, {"proto": "udp", "from": 1, "to": 65535}]}
+  ],
+  "dns": [
+    {"name": "vps.cloud.mesh.example.net", "addr": "10.97.0.1"},
+    {"name": "web.edge.mesh.example.net", "addr": "10.98.0.1"}
+  ],
+  "search_domains": ["cloud.mesh.example.net", "edge.mesh.example.net"],
+  "relays": [
+    {"name": "aws", "node_id": "r5t…", "identity": "aws.relay.mesh.example.net", "priority": 10,
+     "endpoints": [{"transport": "udp", "host": "aws.relays.example.net", "port": 443}]}
+  ],
+  "tickets": {"payload": "…", "sig": "…"}
+}
+```
+
+(`mac` here is a userspace-datapath node behind an endpoint-independent NAT that reported
+`mapped: ["198.51.100.20:62011"]`.)
+
+Quarantined example (compact):
+
+```json
+{"version":4190,"issued":"2026-11-20T04:00:00Z","lease_expires":"2026-11-21T04:00:00Z","mesh_domain":"mesh.example.net","self":{"node_id":"b7q2…vps","name":"vps","fqdn":"vps.cloud.mesh.example.net","tranche":"cloud","tranche_level":1,"exposed":false,"owner":"alice","mesh_ip4":"10.97.0.1","prefix4":"10.97.0.0/16","key_expires_at":"2027-05-19T03:04:05.123456Z","public_addr":"203.0.113.7"},"peers":[],"inbound":[],"dns":[{"name":"vps.cloud.mesh.example.net","addr":"10.97.0.1"}],"search_domains":[],"revoked_serials":["3f9a…"],"quarantined":true}
+```
+
+---
+
+## 9. Worked examples
+
+World (from `core/policy/policy_test.go:17-45`, node ids = names, mesh domain
+`mesh.example.net`): tranches `core` (level 0), `cloud` (1, routable), `edge` (2, exposed,
+routable), `gate` (3, exposed, gate). Users alice, bob, svc, all active; group `ops` =
+{alice, bob}. Nodes: alice owns `mac` (core), `vps` (cloud), `web`, `web2` (edge); bob owns
+`bobvps` (cloud); svc owns `zp`, `zp2` (gate). Default policy unless stated. Port set
+"all" = `[tcp 1-65535, udp 1-65535]`.
+
+### 9.1 Default policy
+
+| Map of | Peer | out (`ports`) | in (inbound rule) | `may_open` | DNS record |
+|---|---|---|---|---|---|
+| mac | vps | all | ∅ (cloud→core closed) | true | yes |
+| mac | web, web2 | all | ∅ | true | yes |
+| mac | bobvps | ∅ (rule `*→self`: owner differs) | ∅ (ceiling) | — not listed | — |
+| mac | zp, zp2 | ∅ (owner differs) | ∅ (ceiling) | — not listed | — |
+| vps | mac | ∅ (ceiling) | all | **false** (reply-only) | no |
+| vps | web, web2 | all | ∅ | true | yes |
+| web | mac, vps | ∅ | all | false | no |
+| web | web2 | all | all | true | yes |
+| zp | anyone | ∅ | ∅ | — no peers | — |
+
+Search domains: mac → `cloud.…, core.…, edge.…`; vps → `cloud.…, edge.…`; web → `edge.…`.
+Policy-test vectors (`Check(src,dst,"tcp",443)`): mac→vps allowed; mac→web allowed;
+vps→mac `ceiling`; web→vps `ceiling`; web→web2 allowed; zp→zp2 `ceiling`; zp→web
+`ceiling`; vps→bobvps `owner-scope` (`core/policy/policy_test.go:47-69`).
+
+### 9.2 Pinhole `edge → vps tcp/9090` (expires in 1 h)
+
+`Grants(web, vps)` = owner(all) ∩ pin(tcp 9090) = `[tcp 9090-9090]`. web's map lists vps
+with `may_open: true`, `ports: [tcp 9090-9090]`, a DNS record for vps and search domain
+`cloud.…`; vps's map lists web (`may_open: true`, ports all) **and** an inbound rule from
+web for `[tcp 9090-9090]`. tcp/9091 stays closed (`ceiling`). If the pinhole pointed at
+bobvps instead, web→bobvps is denied at `owner-scope` (no rule grants alice bob's node).
+At `expires_at` the pinhole stops counting (`core/policy/policy_test.go:71-90`); the next
+map vps applies drops the inbound rule and — new in v0.3.0 — cuts web's established
+connections to tcp/9090 on vps (§13.1 rule 6).
+
+### 9.3 Route `gate tranche → web tcp/8080`, active, review in 1 h
+
+`Grants(zp, web)` = (∅ ∪ route) ∩ (∅ ∪ route) = `[tcp 8080-8080]`, although no rule grants
+svc anything on alice's node. zp's map: peer web, `may_open: true`, `ports: [tcp 8080]`,
+DNS record `web.edge.…`, search domains `edge.…, gate.…`; no inbound rule. web's map:
+peers zp and zp2 as reply-only (`may_open: false`, no DNS) with inbound rules
+`[tcp 8080-8080]` from each; zp→web tcp/8081 denied. A disabled route grants nothing
+(`core/policy/policy_test.go:92-109`).
+
+### 9.4 Group rule `group:ops → user:bob [tcp 22, tcp 8000-8100]`
+
+`Grants(vps, bobvps)` = `[tcp 22-22, tcp 8000-8100]` (two ranges, tcp/8101 denied).
+`Grants(bobvps, vps)` = ∅ (no rule targets alice's nodes for bob), so bobvps sees vps as
+reply-only with an inbound rule for those ports (`core/policy/policy_test.go:111-121`).
+
+### 9.5 Inactivity and restriction
+
+- vps quarantined: every pair involving vps is ∅; vps disappears from all maps, its node
+  certificate serial (and its unexpired service certificate serials) appear in everyone's
+  `revoked_serials`, and vps's own map is the quarantined form
+  (`server/coord/relay_test.go:404-422`, `server/coord/limits_test.go:102-125`).
+- mac's `key_expires_at == now`: mac is not active (strict `now < key_expires_at`).
+- mac `restrict_scope = "tranche:edge"`: mac→vps ∅ (step `restriction`), so vps is no
+  longer in mac's map at all (vps→mac is ∅ by ceiling); mac→web still all.
+- alice suspended: all of alice's nodes are inactive
+  (`core/policy/policy_test.go:123-146`).
+- `node demote web cloud` (web moves edge → cloud): web's old node certificate and its
+  service certificates move to `revoked_certs` and stay in every map's `revoked_serials`
+  until they expire, although web itself stays active (`server/hostctl/commands.go:308-333`).
+
+### 9.6 Managed SSH port (`server/coord/coord_test.go:538-597`)
+
+Policy: `user:alice → tranche:cloud [tcp 22] ssh_as [alice]` and
+`user:alice → tranche:edge [tcp 443]`. vps and web report `ssh_port: 41822`.
+mac's map: vps `ports = [tcp 22-22, tcp 41822-41822]`, `ssh_port: 41822`; web
+`ports = [tcp 443-443]` (no 22, so no 41822). vps's map (after vps reports 41822): inbound
+rule from mac includes `tcp 41822`. An `ssh_port` of 0 or 22 adds nothing.
+
+### 9.7 Endpoint candidates (`server/coord/relay_test.go:346-400`)
+
+vps reports `endpoints: ["192.168.1.20:41820", "127.0.0.1:9", "[fe80::1]:41820"]`,
+`wg_port: 41820`, `nat: "endpoint-independent"`, `mapped: ["203.0.113.7:62000"]`, and its sync
+arrives from `203.0.113.7`; mac (active, may open to vps) reports `observed: [{peer: vps,
+addr: "203.0.113.7:61001"}]`. The loopback and link-local endpoints are discarded at sync
+(§6.1). Peers then receive vps with
+`endpoints: ["192.168.1.20:41820", "203.0.113.7:61001", "203.0.113.7:62000", "203.0.113.7:41820"]`.
+With `nat: "symmetric"` (or a kernel-datapath vps, which reports no `mapped`) the
+`203.0.113.7:62000` entry is absent. An observation of vps by bobvps (which has no grant
+either way with vps) is ignored. If ten permitted observers each report three addresses for
+vps, idx takes the first address of each observer in observer-id order, then second
+addresses, until 8 are taken; no observer's third address is ever used.
+
+---
+
+# Part C — Client
+
+## 10. Accepting a map
+
+Verification and persistence are in 03 §5.6 and §6.2. A client applies every verified map
+in full (no diffing at the protocol level), except that **a v0.4.0 client MUST NOT apply a
+verified map whose `issued` is earlier than the `issued` of the map it currently holds**,
+except after a corrected forward clock jump (below)
+(new in v0.3.0, finding #10): a correctly signed but older map replayed within its lease
+could otherwise undo a quarantine, a revocation or a narrowed rule. Such a map is ignored
+(neither applied nor persisted) and reported as an error ("received a network map issued …,
+older than the current one …"); a map with an equal `issued` is accepted. `version` is not
+compared (`client/daemon/daemon.go:395-401`, `newerMap` at `client/daemon/daemon.go:468-480`).
+**New in v0.4.0:** if the held map's `issued` is more than 5 minutes ahead of the client's
+clock, a map whose `issued` is within 5 minutes of the client's clock replaces it (a replay
+can't be fresher than its original). Lease handling is in 03 §6.3.
+
+"The map it currently holds" is, in order: the last map applied in this session; at
+session start, the persisted map if its lease is still valid (otherwise none, so any map is
+accepted). Two internal transitions replace it with a map whose `issued` is the zero time,
+after which any map is accepted again: lease expiry (the 30 s maintenance tick applies an
+empty map, `client/daemon/daemon.go:742-748`) and a 401 from sync (`client/daemon/daemon.go:434-437`).
+
+**Interop note (coordinator clock):** if the coordinator's clock steps backwards, v0.4.0
+nodes ignore every new map until the coordinator's `issued` passes the held one, or until
+the held map's lease expires (then the empty map resets the comparison). Each ignored map is
+followed by a new sync after the error backoff (1 s doubling to 60 s, 03 §6.1); v0.3.x clients
+re-synced at once, in a tight loop. v0.2.x clients have no such check.
+
+## 11. Mesh address
+
+If `self.mesh_ip4` is valid and differs from the current interface address, the client
+sets it on the mesh interface (as a /32 host address; 05) and makes it the inbound filter's
+only local address (§13.1 rule 1) (`client/daemon/daemon.go:495-501`). The previous address
+is not removed from the interface, but connections to it are cut (§13.1 rule 7).
+
+## 12. Peers (`client/daemon/daemon.go:502-591`)
+
+### 12.1 Which peers
+
+If `now < lease_expires` and `quarantined` is false, **every** entry in `peers` (reply-only
+peers included) MUST be configured as a WireGuard peer; otherwise **no** peer is
+configured and relays are released. Peers not in the map MUST be removed (and their PSKs
+forgotten). A client MUST NOT configure WireGuard peers that are not in the map.
+
+Per peer:
+
+- `AllowedIPs` = `[mesh_ip4/32]` plus `[mesh_ip6/128]` if present. Nothing else (no subnet
+  routes, no exit nodes). The client routes exactly these prefixes to the mesh interface
+  (05).
+- Preshared key: the current PQ-derived PSK if one exists, else a fresh **random**
+  placeholder (never all-zero) until the PQ exchange completes (06).
+- Persistent keepalive: 25 s if none of this host's (first 8) local addresses is a public
+  global unicast address ("behind NAT"), else off (`client/daemon/daemon.go:507-512,584-592`).
+- `may_open` and `ports` do **not** change the WireGuard configuration; they are shown in
+  status only. Direction is enforced by the *peer's* inbound filter.
+
+### 12.2 PQ peers
+
+Each peer is also handed to the PQ exchange with its ML-KEM key and an endpoint list: the
+relay virtual PQ address first, then `(addr of each candidate, pq_port)` if `pq_port ≠ 0`.
+The v2 exchange is used only if `client_version` is exactly `dev` or parses as `vX.Y.Z` and
+is at least `v0.2.0`; every other value, including empty (unknown), gets v1 (06 §7.2).
+**New in v0.3.0:** Inits are authenticated (06) only toward peers whose `client_version` is
+exactly `dev` or at least `v0.3.0`; peers on older or unknown versions get unauthenticated
+Inits (`client/daemon/daemon.go:534-540`).
+
+### 12.3 Relays and tickets
+
+With a valid, non-quarantined map, `relays` and `tickets` are passed to the relay manager
+(07); otherwise it is given none (`client/daemon/daemon.go:553-557`). **New in v0.3.0:** when
+connecting to a relay over TLS, after the normal chain and name checks, the client MUST
+refuse the relay's certificate if its serial (lowercase hex) is in the current map's
+`revoked_serials` (`client/daemon/daemon.go:1202-1209`, `client/relaynet/relaynet.go:310-320`).
+Relay deliveries whose source key is not a current peer are dropped (07).
+
+### 12.4 Endpoint choice (`client/daemon/daemon.go:593-625`)
+
+For each peer the client computes `best = pickEndpoint(peer.endpoints, self.public_addr,
+local prefixes)` (normative for interop with the expected path behaviour; vectors from
+`client/daemon/endpoint_test.go`):
+
+1. **Same NAT:** if `self.public_addr` is valid and some candidate's IP equals it, the peer
+   is behind the same NAT (most routers don't hairpin). Return the first candidate whose
+   IP is private (RFC 1918 / ULA) **and** inside one of this host's local subnets; else
+   the first private candidate; if none is private, fall through.
+2. Return the first candidate that is neither private nor loopback.
+3. Return the first candidate.
+4. No candidates: no endpoint.
+
+Local subnets are the up, non-loopback interfaces' prefixes excluding link-local,
+loopback, `100.64.0.0/10` and IPv4 `/32` (`client/daemon/daemon.go:659-681`).
+
+Vectors (candidates `[10.0.5.7:41820, 203.0.113.64:41820, 192.168.0.20:41820]`, local
+subnet `192.168.0.10/24`): self public `198.51.100.200` → `203.0.113.64:41820`; self
+public unknown → `203.0.113.64:41820`; self public `203.0.113.64` (same NAT) →
+`192.168.0.20:41820`; same NAT with no local subnet → `10.0.5.7:41820`; same NAT with only
+the public candidate → that one; only `10.0.5.7:41820` and no self public → it.
+
+The direct-candidate list given to path selection is `[best] + peer.endpoints`,
+deduplicated and cut to the first **4** (`client/daemon/daemon.go:523-524`); the initial
+WireGuard endpoint is the currently selected path if any, else the first of those, else the
+relay path. Path walking (5 s per candidate, relay fallback, authenticated punching) is
+specified in 07 (`client/relaynet/paths.go:19-25,118-171`). On the kernel datapath an
+existing peer's endpoint is only overwritten by a new map if it has had no handshake for
+3 min (roaming wins) (`client/datapath/linux.go:157-191`).
+
+## 13. Inbound packet filter
+
+### 13.1 Normative semantics (both datapaths)
+
+Applies to packets **arriving from the mesh** (decrypted, on the mesh interface).
+Outbound traffic is not filtered.
+
+1. **Destination check (new in v0.3.0, finding #22).** A *new* connection MUST be admitted
+   only if the packet's destination is the node's own mesh address (the `self.mesh_ip4` it
+   has assigned; v0.4.0 assigns no IPv6 address, §11). Packets to any other address — other
+   addresses of the host, containers or anything the host would forward to — MUST NOT open
+   a connection, and nothing new arriving on the mesh interface may be forwarded (there are
+   no subnet routes). (Datapath differences for packets of existing connections: §13.3.)
+2. A packet belonging to a connection that this node opened, or that was already
+   admitted and not revoked (rule 6), MUST pass (stateful connection tracking).
+3. Otherwise it is a *new* connection; it MUST pass only if some inbound rule has a
+   `sources` prefix containing the packet's source address **and** a `ports` range with
+   the packet's protocol (`tcp`/`udp`) containing its destination port.
+4. ICMP/ICMPv6 echo requests MUST pass from any source that has at least one inbound rule
+   (any ports).
+5. Everything else MUST be dropped silently.
+6. **Revocation (new in v0.3.0, finding #23).** When the inbound rules change, every
+   tracked connection that a *peer* opened and that the new rules would not admit as new
+   (rule 3/4, judged on its source address, protocol and destination port) MUST be cut:
+   its further packets are dropped. Connections *this node* opened MUST NOT be cut. (v0.2.1
+   kept all established connections until they idled out.)
+7. When the node's mesh address changes, tracked connections to the old address MUST be
+   cut.
+8. Until the mesh address is set and the first map is applied, and whenever the applied
+   rule list is empty, no new inbound connection is admitted.
+
+Source spoofing is prevented by WireGuard `AllowedIPs` (a peer can only originate
+packets from its own mesh addresses).
+
+**Interop note (mixed versions):** the filter is destination-side, so these rules bind only
+the receiving node. In a mesh with v0.2.x nodes, revocation (rule 6) and the destination
+check (rule 1) protect only v0.4.0 nodes; connections into a v0.2.x node survive a policy
+change until they idle out, and on a v0.2.x kernel node new connections from permitted
+sources are still forwarded.
+
+### 13.2 Userspace datapath (macOS; Linux behind NAT or TUN fallback) (`client/filter/filter.go`)
+
+- Hook: every packet the OS sends into the tunnel is recorded (`Outbound`); every
+  decrypted packet is checked (`Inbound`) before it is written to the TUN
+  (`client/datapath/userspace.go:45-52`). The datapath passes the mesh address to the
+  filter on `SetAddress` (`client/datapath/userspace.go:80-88`); a new filter admits
+  nothing until it has both a local address and rules (`client/filter/filter.go:87-90`).
+- **Destination:** any inbound packet whose destination is not the local address is
+  dropped — including packets that would match an existing flow
+  (`client/filter/filter.go:242-245`). `SetLocal` removes every flow whose local address is
+  no longer local (`client/filter/filter.go:106-118`).
+- Flow key: `(protocol, remote addr:port, local addr:port)`. For ICMP/ICMPv6 the 16-bit
+  echo identifier (bytes 4–5 of the ICMP header) stands in for both ports. Each flow
+  records whether the remote side opened it (*inbound*).
+- **Lifetimes** (`client/filter/filter.go:37-52,203-235,361-375`): idle timeouts TCP
+  **15 min**, UDP **2 min**, ICMP **30 s**, counted from the last packet **this node** sent
+  on the flow (and from the admitting packet for a peer-opened flow): packets from the
+  remote side never extend a flow. TCP: a RST in either direction ends the flow at once (the
+  RST itself passes inbound); the first FIN in either direction marks the flow *closing*,
+  which then expires **30 s** later and is never extended again.
+- **Outbound tracking:** an outbound TCP packet starts a flow only if it is a SYN without
+  ACK or FIN (a reply to a dropped inbound packet must not open a hole); UDP and ICMP
+  packets of any type start a flow.
+- **New inbound:** TCP requires SYN set and ACK, RST and FIN clear; a packet with no flow
+  that is not such an opening is dropped. UDP datagrams matching a rule create a flow (so
+  the reply direction and further datagrams pass). ICMP: only echo request (type 8 /
+  ICMPv6 128) is admitted as new; echo replies are admitted via the flow created by our
+  echo request. **ICMP errors** (destination unreachable, fragmentation needed / packet
+  too big, time exceeded) from mesh peers are dropped.
+- **Re-check on a tracked tuple:** a TCP SYN (without ACK) on a tuple that has a
+  peer-opened flow is judged against the rules as a new connection; if denied, the flow is
+  removed and the SYN dropped (`client/filter/filter.go:248-264`).
+- **Revocation** (`client/filter/filter.go:92-104`): on every `SetRules`, each peer-opened
+  flow is re-judged with the new rules and marked *revoked* if they no longer admit it
+  (and un-marked if they do again). A revoked flow is a tombstone: it passes nothing
+  inbound except a fresh, allowed opening; this node's packets on the tuple keep the
+  tombstone alive (so a local server still answering cannot re-open it as an outbound
+  flow) but pass nothing back. Flows this node opened are never revoked.
+- **Table limits** (`client/filter/filter.go:48-52,324-359`): at most **4096** flows per
+  remote address (65 536 / 16); a new flow for a remote address at its cap evicts that
+  address's least recently used flow (LRU order = last packet *this node* sent, or
+  creation). Whole table at most **65 536** flows: when full, expired entries are collected
+  (at most once per second); if still full, the least recently used flow of the remote
+  address holding the most flows is evicted. (v0.2.1 evicted arbitrary entries down to
+  49 152.)
+- Parsing: IPv4 (IHL honoured) and IPv6 (fixed 40-byte header; **extension headers are not
+  followed**, so such packets are dropped). IPv4 non-first fragments are **dropped**
+  (no transport header). Protocols other than TCP, UDP, ICMP, ICMPv6 are dropped.
+  Truncated headers are dropped.
+
+Vectors (`client/filter/filter_test.go`; rule: source `10.96.0.2/32` (core), ports `tcp 22`,
+`udp 53`; self `10.97.0.2`; edge `10.98.0.2` has no rule):
+
+- New connections: core SYN →22 pass; core ACK on that flow pass; core SYN →80 drop; core
+  UDP →53 pass; edge SYN →22 drop; edge bare ACK drop; core echo request pass; edge echo
+  request drop; unsolicited echo reply drop; garbage drop.
+- Replies: after we send SYN to edge:443 from port 50000, edge's SYN-ACK to 50000 passes,
+  to 50001 drops; after our echo id 42, reply id 42 passes, id 43 drops; UDP replies pass;
+  an expired UDP flow (2 min + 1 s) drops.
+- Revocation: with core's TCP/22 and UDP/53 flows open and our own TCP flow to core:443,
+  clearing the rules drops core's next ACK on the SSH flow and its next UDP datagram, drops
+  a new core SYN, and still passes core's SYN-ACK on our flow; our replies on the revoked
+  tuples don't re-open them; restoring the rules lets the UDP tuple pass again.
+- Destination: before `SetLocal` a core SYN →22 drops; a SYN, UDP datagram or echo request
+  from core to `172.17.0.2` drops, as does a reply-shaped UDP packet to it; after the
+  address changes to `10.97.0.9`, a reply on our flow to the old address drops.
+- TCP lifecycle: a flow ends on RST (either side); after FIN both ways the final ACK passes
+  and the flow is gone 30 s + 1 s later; a peer sending ACKs every 1.5 min (no local
+  packets) loses its flow after 15 min, while local packets keep it; a local mid-stream ACK
+  opens nothing.
+- A SYN on a tracked tuple after the rules dropped tcp/22 is refused.
+- Eviction: one remote address flooding the table holds at most 4096 flows and evicts only
+  its own (oldest first); on a full table a new remote address is admitted.
+- A non-first fragment drops.
+
+### 13.3 Kernel datapath (Linux) (`client/datapath/linux.go:121-125,133-150,227-315`, `client/netlink/nftables.go:173-205,557-682`, `client/netlink/conntrack.go:130-159`)
+
+An nftables `inet` table named `subspace` is replaced atomically (one transaction:
+add/delete/add table) on every map and whenever the mesh address changes:
+
+```
+table inet subspace {
+  set r<i>4 { type ipv4_addr; flags interval; elements = { <IPv4 sources of rule i> } }
+  set r<i>6 { type ipv6_addr; flags interval; elements = { <IPv6 sources of rule i> } }
+  chain input   { type filter hook input   priority 0; policy accept; iifname "<if>" jump mesh }
+  chain forward { type filter hook forward priority 0; policy accept;
+                  iifname "<if>" ct state established,related accept
+                  iifname "<if>" counter drop }
+  chain mesh {
+    ct state established,related accept
+    ct state invalid drop
+    ip daddr <mesh_ip4> jump allow            (one rule per local address; none before SetAddress)
+    counter drop
+  }
+  chain allow {
+    # per rule i, per address family with sources:
+    ip|ip6 saddr @r<i>4|6 meta l4proto tcp  tcp dport { <tcp ranges> } accept   (if any tcp ranges)
+    ip|ip6 saddr @r<i>4|6 meta l4proto udp  udp dport { <udp ranges> } accept   (if any udp ranges)
+    ip  saddr @r<i>4 meta l4proto icmp   accept
+    ip6 saddr @r<i>6 meta l4proto ipv6-icmp accept
+  }
+}
+```
+
+(A single port compiles to an equality match; any other port list, including `1-65535`, to
+an anonymous interval set. Only `0-65535` would compile to no port match, and map ranges
+never include port 0.) Before the first map the table is installed with no allow rules and
+no local address, so nothing new is admitted.
+
+**Conntrack revocation:** when `SetInbound` is called with rules that differ from the
+previous call (deep equality), the client dumps the conntrack table (all families, current
+network namespace) and deletes every entry whose original direction is *from* an address
+inside a prefix that some peer has had as `AllowedIPs` in this daemon session (and not the
+node's own address), *to* the mesh address, and which the new rules would not admit (same
+predicate as the userspace filter, `filter.Allows`: ICMP/ICMPv6 from any source with a rule;
+TCP/UDP by destination port). On a mesh address change the same dump deletes entries from
+mesh sources to the old address. Entries this node originated are never deleted. Errors of
+the address-change flush are ignored; errors of the rule-change flush are logged as a
+failed filter configuration (the nftables table is already in place).
+
+**Interop notes — userspace vs kernel differences (both are v0.4.0 behaviour):**
+
+| Aspect | userspace | kernel (nftables + conntrack) |
+|---|---|---|
+| ICMP from a source with a rule | echo request only | **all** ICMP/ICMPv6 types |
+| ICMP errors related to our flows | dropped | accepted (`related`) |
+| New TCP without SYN | dropped (also SYN+ACK, SYN+FIN, SYN+RST) | accepted if it matches a rule (conntrack "new"; depends on `nf_conntrack_tcp_loose`) |
+| IPv4 fragments | non-first fragments dropped | reassembled by conntrack, accepted |
+| IPv6 extension headers | dropped | handled by the kernel |
+| Flow timeouts | 15 min / 2 min / 30 s idle, extended only by this node's packets; FIN → 30 s; RST ends | kernel conntrack defaults (packets in both directions refresh) |
+| Packets of existing connections to a non-local address | dropped | accepted (`established,related` precedes the destination check; forwarded replies to connections the host forwarded out, e.g. from containers, pass) |
+| New connections to a non-local address / forwarded | dropped | dropped (input: no jump to `allow`; forward: `counter drop`) |
+| Host ports published by Docker (DNAT to a container) | reachable if a rule allows the port (the filter sees the mesh address before the host's DNAT; no subspace forward chain) | **not reachable** (DNAT'd packets traverse `forward`, where new connections are dropped) |
+| Revocation on rule change | every `SetRules`; revoked flows kept as tombstones | only when the rules differ; conntrack entries deleted |
+| Flow table limits | 4096 per remote address, 65 536 total, LRU eviction | kernel `nf_conntrack_max` |
+
+docs/spec.md §4 says both implementations enforce identical rules; v0.4.0 differs as
+above. The allow/deny decision for a TCP SYN, a UDP datagram or an echo request **to the
+mesh address** is identical, as is the revocation outcome for peer-opened TCP/UDP
+connections.
+
+## 14. Mesh DNS
+
+### 14.1 Stub resolver (`client/meshdns/meshdns.go`, `core/dns/dns.go`)
+
+The daemon runs a UDP-only DNS stub. On each applied map with a non-empty `mesh_domain`
+it loads `dns` records (names lowercased; several records per name allowed) and the mesh
+domain. Behaviour (normative for the split-horizon guarantee):
+
+- Requests must have QR=0 and exactly one question; anything else (or malformed) gets no
+  reply. Names are compared lowercased without the trailing dot. Receive buffer 4096 bytes.
+- **In the mesh domain** (`qname == mesh_domain` or ends with `.` + mesh_domain): answered
+  authoritatively, never forwarded.
+  - Exact record match, else (service names) the name with its **first label removed**
+    (`grafana.vps.cloud.<mesh>` → `vps.cloud.<mesh>`). Only one label is stripped:
+    `a.b.vps.cloud.<mesh>` is NXDOMAIN.
+  - Found: RCODE 0 with the A answers (qtype A) or AAAA answers (qtype AAAA) among the
+    record's addresses; any other qtype, or no address of that family, gives RCODE 0 with
+    no answers (NODATA). Since maps carry IPv4 records only, AAAA is always empty.
+  - Not found (including the bare mesh domain and tranche zones): **NXDOMAIN** (RCODE 3).
+    No SOA in the authority section.
+  - TTL **30 s**. Header flags: QR, AA, RA set; RD copied from the query; ID copied; the
+    question is echoed; answer names are written uncompressed.
+- **Other names** are forwarded byte-for-byte to the upstream resolvers in order, 3 s
+  timeout each, first reply returned unchanged; if none answer: SERVFAIL (RCODE 2, no
+  answers). Upstreams exist only for the resolv.conf method (below); with the other methods
+  only mesh-domain queries arrive.
+- A name not in the map (e.g. a node in a more-trusted tranche) MUST be NXDOMAIN; the stub
+  MUST NOT forward mesh-domain queries.
+
+The stub loads records even when the OS installation below is refused.
+
+### 14.2 OS installation (`client/oshook/oshook.go:136-397`)
+
+**Domain validation (new in v0.3.0).** Before installing, the client MUST validate
+`mesh_domain` and every `search_domains` entry as a domain name (they become a file name
+under `/etc/resolver`, `resolvectl` arguments and `/etc/resolv.conf` content): 1–253
+characters, at least two dot-separated labels, each label either 1–63 characters of
+lowercase `a-z`, `0-9` and inner `-`, or one of the reserved labels `www`, `api`, `relay`,
+`_acme-challenge`, `_zp`, `hyperspace`, `subspace`, `zeropoint`, `localhost` (matched
+case-insensitively) (`client/oshook/oshook.go:167-212`, `core/validate/validate.go:16-60`).
+**New in v0.4.0:** first, `mesh_domain` and every search domain are lowercased and a
+trailing dot is removed (DNS names are case-insensitive); a search domain that is still
+invalid is **dropped** (logged once per distinct set: `ignoring invalid search domains from the
+coordinator`) and duplicates are removed, keeping the order of first occurrence
+(`CleanDomains`, `client/oshook/oshook.go:181-200`; `client/daemon/daemon.go:450-462`). The
+cleaned values are what the hook installs. If `mesh_domain` is still invalid, **nothing** is
+installed for that map (the error is shown in status and retried on the next map).
+Coordinator-side name rules (13) only produce valid names, so this matters only against a
+misbehaving coordinator. **Interop note:** v0.3.x clients refuse the whole installation if any
+search domain is invalid, and refuse an upper-case `mesh_domain`.
+
+Installed after a map is applied, and re-installed only when `mesh_domain` or the
+`search_domains` list changes (`client/daemon/daemon.go:572-589`); **every 2 s** the client
+checks the installation is intact and re-applies it if another program overwrote it; during
+the first minute after the tunnel comes up an overwrite is expected (systemd-resolved
+reacting to the new interface) and is not counted in status (`client/daemon/daemon.go:1326-1369`).
+Only the resolv.conf method can detect an overwrite (the others always report intact).
+Removed when the tunnel goes down. Method by host:
+
+| Host | Stub listens on | Installation |
+|---|---|---|
+| macOS | `127.0.0.1:53530` | write `/etc/resolver/<mesh_domain>` (mode 0644): `# Managed by subspace. Removed when the tunnel goes down.\nnameserver 127.0.0.1\nport 53530\ntimeout 2\n`. Search domains are **not** installed. |
+| Linux, lookups go through systemd-resolved: `resolvectl` is in `PATH` **and** either `/etc/resolv.conf` has a `nameserver 127.0.0.53` or `nameserver 127.0.0.54` line, or a `hosts:` line of `/etc/nsswitch.conf` lists `resolve` before `dns` (scanning `hosts:` lines in order, the first of the two tokens found decides) | `127.0.0.1:53530` | `resolvectl dns <if> 127.0.0.1:53530`; `resolvectl domain <if> ~<mesh_domain> <search…>`; `resolvectl default-route <if> false`. Removal: `resolvectl revert <if>`. |
+| Linux otherwise | `127.77.0.53:53` | back up `/etc/resolv.conf` to `<state dir>/resolv.conf.orig` and write a managed file in place (through the symlink if it is one): first line `# Managed by subspace (restored on subspace down; original in <backup>)`, then `nameserver 127.77.0.53`, the original's other lines except comments, `nameserver`, `search` and `domain` lines, then `search <map search domains> <original search/domain entries>`. The original nameservers (port 53) become the stub's upstreams. |
+
+**Change from v0.2.1:** a `/etc/resolv.conf` that is merely a symlink into
+`/run/systemd/resolve/` no longer selects the resolved method. In systemd-resolved's
+"uplink" mode (Amazon Linux 2023's default) that file lists the upstream servers and glibc
+queries them directly, bypassing per-link DNS; v0.4.0 uses the resolv.conf method there,
+writing through the symlink into resolved's file (which resolved may regenerate; the 2 s
+check re-applies it).
+
+**Interop note:** on macOS short names (`ssh vps`) do not resolve because search domains
+are not installed; docs/spec.md §0 says the resolver adds every visible tranche as a search
+domain.
+
+---
+
+## 15. Open questions
+
+1. `revoked_serials` is enforced by v0.4.0 clients only against relay certificates
+   (§12.3); whether clients should also check it elsewhere (e.g. service certificates of
+   peers they connect to) is not specified upstream.
+2. Whether the userspace/kernel filter differences in §13.3 are intended; a new client
+   SHOULD follow §13.1 and MAY match either column for the listed edge cases.
+3. Expected behaviour when two distinct tranches share a level: v0.4.0 closes the
+   ceiling both ways (§2.4); docs/spec.md does not address it.
+4. Whether coordinators are meant to guarantee monotonic `issued` across clock
+   adjustments (§3, §10); v0.4.0 relies on the wall clock.
+
+## 16. Docs vs code
+
+- docs/spec.md §3c says a zeropoint node "only learns its route targets". v0.4.0 shows a
+  gate node every node with a non-empty grant in either direction; with the default policy
+  that is only its owner's (service user's) non-gate nodes plus route targets.
+- docs/spec.md §4 says both filter implementations enforce identical rules; see §13.3.
+- docs/spec.md §0 promises search domains everywhere; macOS does not install them (§14.2).
+- Resolved in v0.4.0's docs/relay.md: clients report `mapped`/`nat` only on the userspace
+  datapath (§6.3). On the kernel datapath the relay echoes leave from the PQ socket, whose NAT
+  mapping is not WireGuard's, so offering it as a WireGuard candidate would be wrong; kernel nodes
+  therefore never get relay-observed mapping candidates (Linux nodes behind NAT default to the
+  userspace datapath, 05 §8). Earlier docs/relay.md said kernel nodes report it.
+- `tranche.routable` does not enter map computation; it is enforced only when a route is
+  created (`server/db/db.go:657`).
