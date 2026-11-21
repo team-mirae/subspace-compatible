@@ -25,10 +25,12 @@ release; a new release gets a new directory, with its changes summarized in its 
 
 | Version | Status | Source commit | Directory |
 |---|---|---|---|
-| v0.2.1 | Released (signed manifest, 2026-11-20) — **latest** | `0193685` | [`versions/v0.2.1/`](versions/v0.2.1/) |
+| v0.3.3 | Released (signed manifest, 2026-11-21) — **latest** | `b5a5b7a` | [`versions/v0.3.3/`](versions/v0.3.3/) |
+| v0.2.1 | Released (signed manifest, 2026-11-20) | `0193685` | [`versions/v0.2.1/`](versions/v0.2.1/) |
 | v0.2.0 | Released (signed manifest, 2026-11-20) | `48b692a` | [`versions/v0.2.0/`](versions/v0.2.0/) |
 
-Earlier releases (v0.1.0 – v0.1.4) predate relays and are not specified here; where v0.2.0
+v0.3.0 – v0.3.2 were released without a contract; the v0.3.3 contract covers every change since
+v0.2.1. Earlier releases (v0.1.0 – v0.1.4) predate relays and are not specified here; where v0.2.0
 behaves differently toward peers running them, the v0.2.0 documents say so.
 
 ## Conventions
