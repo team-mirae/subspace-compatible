@@ -25,7 +25,8 @@ release; a new release gets a new directory, with its changes summarized in its 
 
 | Version | Status | Source commit | Directory |
 |---|---|---|---|
-| v0.5.4 | Released (signed manifest, 2026-11-23; client and both relays; the coordinator stayed on the `v0.5.1+syncfix.1873261` build) — **latest** | `7ba3c31` | [`versions/v0.5.4/`](versions/v0.5.4/) |
+| v0.5.5 | Released (signed manifest, 2026-11-23; client only: the relays stayed on the v0.5.4 build and the coordinator on the `v0.5.1+syncfix.1873261` build) — **latest** | `583c9d5` | [`versions/v0.5.5/`](versions/v0.5.5/) |
+| v0.5.4 | Released (signed manifest, 2026-11-23; client and both relays; the coordinator stayed on the `v0.5.1+syncfix.1873261` build) | `7ba3c31` | [`versions/v0.5.4/`](versions/v0.5.4/) |
 | v0.5.3 | Released (signed manifest, 2026-11-23; client only: the coordinator stayed on the `v0.5.1+syncfix.1873261` build) | `a84d63c` | [`versions/v0.5.3/`](versions/v0.5.3/) |
 | v0.5.2 | Released (signed manifest, 2026-11-23; client only: the coordinator never ran v0.5.2, it ran a build of commit `1873261` as `v0.5.1+syncfix.1873261`) | `c439d83` | [`versions/v0.5.2/`](versions/v0.5.2/) |
 | v0.5.1 | Released (signed manifest, 2026-11-21; coordinator deployed) | `1247cf2` | [`versions/v0.5.1/`](versions/v0.5.1/) |
