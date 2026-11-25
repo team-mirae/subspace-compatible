@@ -25,7 +25,8 @@ release; a new release gets a new directory, with its changes summarized in its 
 
 | Version | Status | Source commit | Directory |
 |---|---|---|---|
-| v0.5.6 | Released (signed manifest, 2026-11-23; coordinator, both relays and zeropoint deployed) — **latest** | `8f16cec` | [`versions/v0.5.6/`](versions/v0.5.6/) |
+| v0.5.7 | Released (signed manifest, 2026-11-25; coordinator and both relays deployed; zeropoint unchanged, still the v0.5.6 binary) — **latest** | `a622154` | [`versions/v0.5.7/`](versions/v0.5.7/) |
+| v0.5.6 | Released (signed manifest, 2026-11-23; coordinator, both relays and zeropoint deployed) | `8f16cec` | [`versions/v0.5.6/`](versions/v0.5.6/) |
 | v0.5.5 | Released (signed manifest, 2026-11-23; client only: the relays stayed on the v0.5.4 build and the coordinator on the `v0.5.1+syncfix.1873261` build) | `583c9d5` | [`versions/v0.5.5/`](versions/v0.5.5/) |
 | v0.5.4 | Released (signed manifest, 2026-11-23; client and both relays; the coordinator stayed on the `v0.5.1+syncfix.1873261` build) | `7ba3c31` | [`versions/v0.5.4/`](versions/v0.5.4/) |
 | v0.5.3 | Released (signed manifest, 2026-11-23; client only: the coordinator stayed on the `v0.5.1+syncfix.1873261` build) | `a84d63c` | [`versions/v0.5.3/`](versions/v0.5.3/) |
