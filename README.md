@@ -25,7 +25,8 @@ release; a new release gets a new directory, with its changes summarized in its 
 
 | Version | Status | Source commit | Directory |
 |---|---|---|---|
-| v0.5.0 | Released (signed manifest, 2026-11-21; coordinator deployed) — **latest** | `9ecae3c` | [`versions/v0.5.0/`](versions/v0.5.0/) |
+| v0.5.10 | Released (signed manifest, 2026-12-04) — **latest** | `c1d59c4` | [`versions/v0.5.10/`](versions/v0.5.10/) |
+| v0.5.0 | Released (signed manifest, 2026-11-21; coordinator deployed) | `9ecae3c` | [`versions/v0.5.0/`](versions/v0.5.0/) |
 | v0.4.2 | Released (signed manifest, 2026-11-21) | `9022e51` | [`versions/v0.4.2/`](versions/v0.4.2/) |
 | v0.4.1 | Released (signed manifest, 2026-11-21) | `4d703c0` | [`versions/v0.4.1/`](versions/v0.4.1/) |
 | v0.4.0 | Released (signed manifest, 2026-11-21) | `d34ab5b` | [`versions/v0.4.0/`](versions/v0.4.0/) |
@@ -33,7 +34,8 @@ release; a new release gets a new directory, with its changes summarized in its 
 | v0.2.1 | Released (signed manifest, 2026-11-20) | `0193685` | [`versions/v0.2.1/`](versions/v0.2.1/) |
 | v0.2.0 | Released (signed manifest, 2026-11-20) | `48b692a` | [`versions/v0.2.0/`](versions/v0.2.0/) |
 
-v0.3.0 – v0.3.2 were released without a contract; the v0.3.3 contract covers every change since
+v0.5.1 – v0.5.9 have no contract of their own; the v0.5.10 contract's change summary covers
+every change since v0.5.0, by the release it arrived in. v0.3.0 – v0.3.2 were released without a contract; the v0.3.3 contract covers every change since
 v0.2.1. Earlier releases (v0.1.0 – v0.1.4) predate relays and are not specified here; where v0.2.0
 behaves differently toward peers running them, the v0.2.0 documents say so.
 
