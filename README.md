@@ -12,10 +12,10 @@ implementations of the other two at the same version.
 | Component | Upstream binary | Role |
 |---|---|---|
 | **client** | `subspace` | Node daemon + CLI on every mesh node |
-| **coordinator** | `hyperspace` | Control server (node API, web sign-in, CA, network maps) + admin CLI |
+| **coordinator** | `master` (`hyperspace` up to v0.5.x) | Control server (node API, web sign-in, CA, network maps) + admin CLI |
 | **relay** | `relay` | Tranche-scoped encrypted packet relay for NAT traversal |
 
-`zeropoint` (the inbound gate) is a fourth upstream binary; this contract covers only the
+`midway` (the inbound gate; `zeropoint` up to v0.5.x) is a fourth upstream binary; this contract covers only the
 interfaces the client and coordinator must provide to it.
 
 ## Versions
@@ -25,7 +25,8 @@ release; a new release gets a new directory, with its changes summarized in its 
 
 | Version | Status | Source commit | Directory |
 |---|---|---|---|
-| v0.5.12 | Released (signed manifest, 2026-12-05) — **latest** | `c0f35a3` | [`versions/v0.5.12/`](versions/v0.5.12/) |
+| v0.6.0-next | Branch `next`, deployed as a new network; no tag, no signed manifest; **not compatible with v0.5.x** — **latest** | `fded081` | [`versions/v0.6.0-next/`](versions/v0.6.0-next/) |
+| v0.5.12 | Released (signed manifest, 2026-12-05) | `c0f35a3` (tag `v0.5.12` is `c0ef990` upstream) | [`versions/v0.5.12/`](versions/v0.5.12/) |
 | v0.5.11 | Released (signed manifest, 2026-12-05) | `133602a` | [`versions/v0.5.11/`](versions/v0.5.11/) |
 | v0.5.10 | Released (signed manifest, 2026-12-04) | `c1d59c4` | [`versions/v0.5.10/`](versions/v0.5.10/) |
 | v0.5.0 | Released (signed manifest, 2026-11-21; coordinator deployed) | `9ecae3c` | [`versions/v0.5.0/`](versions/v0.5.0/) |
@@ -36,7 +37,9 @@ release; a new release gets a new directory, with its changes summarized in its 
 | v0.2.1 | Released (signed manifest, 2026-11-20) | `0193685` | [`versions/v0.2.1/`](versions/v0.2.1/) |
 | v0.2.0 | Released (signed manifest, 2026-11-20) | `48b692a` | [`versions/v0.2.0/`](versions/v0.2.0/) |
 
-v0.5.1 – v0.5.9 have no contract of their own; the v0.5.10 contract's change summary covers
+v0.6.0-next is the redesign on upstream branch `next` (coordinator `master`, gate `midway`, the sx1
+crypto suite and the keyx exchange); its change summary also covers v0.5.13 and v0.5.14, which
+have no contract of their own. v0.5.1 – v0.5.9 have no contract of their own; the v0.5.10 contract's change summary covers
 every change since v0.5.0, by the release it arrived in. v0.3.0 – v0.3.2 were released without a contract; the v0.3.3 contract covers every change since
 v0.2.1. Earlier releases (v0.1.0 – v0.1.4) predate relays and are not specified here; where v0.2.0
 behaves differently toward peers running them, the v0.2.0 documents say so.
