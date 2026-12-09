@@ -29,6 +29,14 @@ release; a new release gets a new directory, with its changes summarized in its 
 | v0.5.12 | Released (signed manifest, 2026-12-05) | `c0f35a3` (tag `v0.5.12` is `c0ef990` upstream) | [`versions/v0.5.12/`](versions/v0.5.12/) |
 | v0.5.11 | Released (signed manifest, 2026-12-05) | `133602a` | [`versions/v0.5.11/`](versions/v0.5.11/) |
 | v0.5.10 | Released (signed manifest, 2026-12-04) | `c1d59c4` | [`versions/v0.5.10/`](versions/v0.5.10/) |
+| v0.5.8 | Released (signed manifest, 2026-11-26; coordinator, both relays and zeropoint deployed; tag `v0.5.8`) | `f90ed2f` | [`versions/v0.5.8/`](versions/v0.5.8/) |
+| v0.5.7 | Released (signed manifest, 2026-11-25; coordinator and both relays deployed; zeropoint unchanged, still the v0.5.6 binary) | `a622154` | [`versions/v0.5.7/`](versions/v0.5.7/) |
+| v0.5.6 | Released (signed manifest, 2026-11-23; coordinator, both relays and zeropoint deployed) | `8f16cec` | [`versions/v0.5.6/`](versions/v0.5.6/) |
+| v0.5.5 | Released (signed manifest, 2026-11-23; client only: the relays stayed on the v0.5.4 build and the coordinator on the `v0.5.1+syncfix.1873261` build) | `583c9d5` | [`versions/v0.5.5/`](versions/v0.5.5/) |
+| v0.5.4 | Released (signed manifest, 2026-11-23; client and both relays; the coordinator stayed on the `v0.5.1+syncfix.1873261` build) | `7ba3c31` | [`versions/v0.5.4/`](versions/v0.5.4/) |
+| v0.5.3 | Released (signed manifest, 2026-11-23; client only: the coordinator stayed on the `v0.5.1+syncfix.1873261` build) | `a84d63c` | [`versions/v0.5.3/`](versions/v0.5.3/) |
+| v0.5.2 | Released (signed manifest, 2026-11-23; client only: the coordinator never ran v0.5.2, it ran a build of commit `1873261` as `v0.5.1+syncfix.1873261`) | `c439d83` | [`versions/v0.5.2/`](versions/v0.5.2/) |
+| v0.5.1 | Released (signed manifest, 2026-11-21; coordinator deployed) | `1247cf2` | [`versions/v0.5.1/`](versions/v0.5.1/) |
 | v0.5.0 | Released (signed manifest, 2026-11-21; coordinator deployed) | `9ecae3c` | [`versions/v0.5.0/`](versions/v0.5.0/) |
 | v0.4.2 | Released (signed manifest, 2026-11-21) | `9022e51` | [`versions/v0.4.2/`](versions/v0.4.2/) |
 | v0.4.1 | Released (signed manifest, 2026-11-21) | `4d703c0` | [`versions/v0.4.1/`](versions/v0.4.1/) |
