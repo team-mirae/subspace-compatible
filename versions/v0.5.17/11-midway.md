@@ -1,0 +1,1218 @@
+<!-- SPDX-License-Identifier: BSD-2-Clause -->
+
+# 11. midway contracts: gate config, assertions, `/midway/authorize`, daemon `gate` call
+
+Release: **v0.5.17** (commit `3819414`, tag `v0.5.17`, branch `main`). Citations are `path:LINE` relative to commit
+`3819414` (tag `v0.5.17`).
+
+**Changes in v0.5.17 in this chapter** (upstream `v0.5.16..v0.5.17`, six commits; README §4). Nothing in the gate's interfaces changed. The gate's own node may be named `midway` (the reference deployment's default) and now renews its certificate: at v0.5.16 a gate node enrolled under that name before the label was reserved was refused renewal and the gate failed closed once its configuration lease ran out ([00 §5.2](00-overview.md)).
+
+`midway` is the inbound gate (until v0.5.14 named `zeropoint`; the code moved from `zeropoint/` to `midway/`, the
+binary is `midway`, entry point `midway/cmd/midway`, package `midway/gate`). It is a separate binary that runs
+next to a `subspace` daemon enrolled in a **gate tranche**. This document specifies only what the **coordinator**
+(`master`) and the **client** must provide so that the real midway of this commit works. Midway's own behavior is
+described where it constrains the other two (marked informative where it does not).
+
+**Changes since v0.6.0-next in this chapter.** v0.6.0-next renamed the binary, its group, its data directory,
+the headers it sets upstream and its landing text, and kept the old gate's `zp` names everywhere else. This
+release renames the rest, **on the wire and in the browser**, so a coordinator and a gate MUST be of the same
+side of this change (§9.1):
+
+| What | v0.6.0-next | v0.5.16 | Where |
+|---|---|---|---|
+| Coordinator sign-in path (the path of `sign_in_url`) | `/zp/authorize` | **`/midway/authorize`** | §2.1, §4 |
+| Gate callback path (the form's `action`) | `/_zp/callback` | **`/_midway/callback`** | §4, §5.4 |
+| Assertion signing context | `subspace-zeropoint-assertion-v1\x00` (32 bytes) | **`subspace-midway-assertion-v1\x00`** (29 bytes) | §5.2 |
+| Gate cookies | `__Host-zp_state`, `__Host-zp_session` | **`__Host-mw_state`**, **`__Host-mw_session`** | §4, §5.4 |
+| Cookie namespace the gate keeps from upstreams | names starting `__Host-zp_` | names starting **`__Host-mw_`**, and still those starting `__Host-zp_` (below) | §7 |
+| State-MAC context (gate only) | `zp-state\x00` | `midway-state\x00` | §4 |
+| Sign-in page template, script and form id (coordinator) | `zp_post.html`, `zp.js`, `zp-post` | `midway_post.html`, `midway.js`, `midway-post` | §4 |
+| Reserved labels | `_zp`, `zeropoint` | **`_midway`**, **`midway`** (`_zp` and `zeropoint` are no longer reserved) | 00 §5.2 |
+
+The other change: **`gate_domain` can be changed after `master init`** (`master config set gate_domain`), which
+moves every route to another public name (§2.4).
+
+The commits after `2b5e305` (the commit an earlier draft of this chapter described) are the untagged
+round-9 commits, v0.5.15 (`519639f`) and v0.5.16 (`8b04653`). In this chapter they add:
+
+| Change | Introduced | Where |
+|---|---|---|
+| The gate strips client headers whose names start with `Zeropoint-` again, and again keeps cookies whose names start with `__Host-zp_` out of what an upstream receives and sets. It still sets and reads nothing under either name | round-9 | §7, §9.2, §9.3 |
+| The gate proxies a route only to a private `target_ip`; a route with any other target answers 503 `route misconfigured` | round-9 | §2.2, §7 step 4 |
+| The gate removes the stored certificate and key of a name that has had no route for 24 hours | round-9 | §2.4, §7 |
+| The coordinator refuses a request body over 1 MiB at the gate endpoint (400) instead of answering by its first 1 MiB | round-9 | §2 |
+| `master init` has no built-in `gate_domain`: `-gate-domain` is required | round-9 | §2.4 |
+| A new node, or a node's new name, can't be named like a top-level domain. Route labels are not checked for it | round-9 | §2.5, §10; 00 §5.2 |
+| Reference deployment: one unit file, installed from the build; the installer takes the artifact list only under a hash given by the deploying machine | round-9 | §7.1 |
+| A node's owner can rename it, which changes `target_fqdn` of the routes to it as an admin's rename always did; a gate host is renamed by an admin only | v0.5.15 | §2.5 |
+| Punch calls (a relayed peer is called through the relay to probe back): nothing in this chapter | v0.5.16 | 07 |
+
+Nothing else in this chapter changed: the gate endpoint, `GateConfig`, `GateRoute`, `GateConfigRequest`, the
+assertion payload and its verification rules and the daemon's `gate` call are those of v0.6.0-next, and so is
+the gate's request handling apart from the rows above.
+
+Changes from v0.5.12 to v0.6.0-next in this chapter (v0.5.13, v0.5.14 and the redesign):
+
+- names: default gate-socket group `midway` (§3); upstream headers `Midway-User` and `Midway-Client-IP`, and
+  client headers starting `Midway-` are stripped (§7; v0.6.0-next no longer stripped those starting
+  `Zeropoint-`, and from round-9 the gate strips both); the gate domain's apex
+  answers `midway\n`; data directory `/var/lib/midway`;
+- sign-in: a navigation that another route's or site's page started gets a link page instead of a redirect;
+  the gate's redirect carries `Referrer-Policy: origin`; the coordinator's sign-in page posts the assertion by itself only
+  for a browser coming from the route or from the coordinator, else it shows a confirm button (§4);
+- request handling (§7): a client's or site's 6to4/NAT64 address counts as the IPv4 address it carries; an
+  upstream may take 5 minutes to start its answer, but past one minute only 64 requests per site wait on
+  (others: 504); a minimum transfer rate; no write deadline on an HTTP/2 stream before the first write; at
+  most 64 WebSockets per site; a full listener closes a busy connection of a site over its fair share; a
+  change of the revoked serials replaces a route's upstream connections (and ends its WebSockets) only when
+  a certificate they were opened with is newly revoked.
+
+The coordinator's gate endpoint, the `GateConfig` format, the assertion payload and the daemon's `gate` call are
+unchanged from v0.5.12 apart from the TLS name and pinned key the daemon uses to reach the coordinator (03, 06)
+and the names in the table above.
+
+Related documents:
+
+- Routes as policy objects, and how the target's packet filter admits the gate node on routed ports:
+  `04-netmap-and-policy.md`.
+- The route-assertion key, the mesh root and revoked certificate serials: `01-pki.md`, `04-netmap-and-policy.md`.
+- Web sessions and sign-in (`/?next=`): `02-enrollment-and-web.md`.
+- Daemon socket framing and authorization: `12-local-interfaces.md`.
+
+---
+
+## 1. Data flow overview (informative)
+
+```
+midway ──unix socket {"cmd":"gate","known_version":N}──▶ subspace daemon ──mTLS POST /api/v1/node/gate──▶ master
+       (/var/run/subspace-gate.sock, group midway; held until the configuration changes)
+browser ──▶ midway (route, no session) ──302──▶ https://<control_host>/midway/authorize?host&return&state
+        ──(sign-in)──▶ form POST (by itself, or after a click) ──▶ https://<route host>/_midway/callback ──303──▶ <return>
+midway ──plain TCP (http) or TLS (https) via the mesh (WireGuard)──▶ <target mesh IP>:<port>
+```
+
+---
+
+## 2. `POST /api/v1/node/gate`
+
+Source: `master/coord/gate.go:50-184`, `master/coord/nodeapi.go:41`.
+
+- **Method:** `POST`. There is no GET handler, and a GET returns 405 from the Go mux.
+  Note: the path constant is named `PathGateConfig` (`core/api/api.go:732-733`).
+- **Authentication:** node mTLS (`nodeAuth`). The daemon reaches the coordinator under its mesh TLS name
+  `master.<mesh_domain>` and trusts only the pinned mesh root (03), so the gate configuration — and with it
+  `assertion_key` and `mesh_root` — is bound to the mesh root. The request arrives on one of the
+  coordinator's node connections like any other node call; their limits are in 02 §8.5 (from round-9 they
+  include a share per owner and a new look at each connection's node and certificate every 30 s,
+  `master/cmd/master/listen.go:86-109`), and none of them is particular to a gate.
+- **Request body:** a `GateConfigRequest` JSON object (§2.3), or nothing. The coordinator MUST accept an empty
+  body, a body of white space only and `{}` as a request without a version, answered at once. The body must
+  arrive within 15 s and be at most 1 MiB (`readBody`, `master/coord/nodeapi.go:58-62,91-96`,
+  `core/ratelimit/body.go:19-50`); a body that is late, that is longer or that isn't a JSON object of the
+  right shape is 400. Through `2b5e305` a longer body was cut off at 1 MiB and answered by what that much of
+  it decoded to; from round-9 it is refused whatever it starts with. Upstream's daemon sends under 100 bytes.
+- **Rate limit:** per node, a bucket of 20 requests refilled with one every 5 s (`limitGateConfig`,
+  `master/coord/limits.go:72`). Over it: 429 with `Retry-After: <seconds>` and
+  `{"error":"too many requests; try again in <N>s"}` (`master/coord/limits.go:268-272`; 03 has the limiter's
+  rules). A gate that asks once every 30 s, or long-polls (§2.3), stays far below it.
+- **Who may fetch:** the caller MUST meet all of these:
+  - strict identity (else 409),
+  - in a tranche with `gate = true`,
+  - `Active` (not quarantined, disabled or key-expired; see `04`).
+
+  Otherwise the coordinator returns 403.
+
+Note: a tranche created with `gate` is always `exposed` (`master/coord/coord.go:324`).
+
+| Status | Body |
+|---|---|
+| 200 | `GateConfig` |
+| 204 | none: a long-poll (§2.3) reached its deadline and the configuration is still the one the caller named |
+| 400 | `{"error":"malformed request"}`: the body didn't arrive in time, is over 1 MiB or isn't a `GateConfigRequest` |
+| 401 | node auth errors |
+| 403 | `{"error":"only active nodes in a gate tranche get route configuration"}` |
+| 409 | `{"error":"node identity changed; renew first"}` |
+| 429 | `{"error":"too many requests; try again in <N>s"}` with `Retry-After: <N>`: the per-node rate limit |
+| 429 | `{"error":"replaced by a newer poll from this node"}` with `Retry-After: 1`: a waiting long-poll was replaced (§2.3) |
+| 503 | `{"error":"route assertion key not ready"}`: no route-assertion key (`EnsureRouteKey` runs at startup, `master/cmd/master/main.go:326`) |
+
+Checks run in this order: node authentication (401), rate limit (429), strict identity (409), route key
+present (503), body (400), gate tranche and `Active` (403) (`master/coord/nodeapi.go:41`,
+`master/coord/gate.go:67-104`). The last check is repeated every time a waiting long-poll wakes, so a poll
+held for a node that is disabled or moved out of the gate tranche meanwhile ends with 403.
+
+### 2.1 `GateConfig` (`core/api/api.go:775-799`)
+
+| JSON | Type | Encoding | Meaning |
+|---|---|---|---|
+| `version` | uint64 | number | identifies the configuration apart from its two times; never 0. A digest (below), to be compared for equality only |
+| `issued` | time | RFC 3339 nanoseconds, UTC | when issued |
+| `lease_expires` | time | RFC 3339 nanoseconds, UTC | `issued + GateLease` (10 min, `master/coord/gate.go:26`, `master/coord/gate.go:146`). Midway refuses **everything** after this. |
+| `gate_domain` | string | | `gate_domain` deployment variable, as the coordinator process read it when it started (§2.4) |
+| `sign_in_url` | string | | `https://<control_host>/midway/authorize` (the coordinator's origin followed by that path, `master/coord/gate.go:147`). A gate MUST send browsers to this URL as given and MUST NOT build the path itself |
+| `assertion_key` | bytes | standard base64 (32-byte raw Ed25519 public key) | route-assertion public key (still Ed25519, not sx1) |
+| `mesh_root` | bytes | standard base64 of DER | mesh root CA certificate (X.509, ECDSA P-256) |
+| `routes` | array of GateRoute | never `null`; `[]` when empty | routes this node serves |
+| `callback_origin` | string | omitempty | the origin the coordinator's sign-in page posts assertions from, `https://<control_host>` (the coordinator's own origin, `master/coord/gate.go:146-148`). Midway refuses a sign-in callback whose `Origin` header is anything else (§5.4). Upstream always sends it |
+| `revoked_serials` | array of string | omitempty | hex serials (lowercase, no leading zeros, Go `big.Int.Text(16)`) of mesh certificates upstreams must not present; the same list as the network map's (`revokedSerials`, `master/coord/netmap.go:533-570`, built once per mesh view, `master/coord/mesh.go:68`; see 04) |
+
+`revoked_serials` lists, sorted and without duplicates, every unexpired certificate on record for each node
+that is not `Active` (its node certificate, superseded ones included, and its service certificates), plus
+every unexpired certificate revoked or retired before its expiry (issued for an owner, tranche or name the
+node no longer has, or to a node since deleted); 01 §7 and 04 have the rules. It is the same list for every gate,
+built once per change of the mesh. The coordinator MUST send it; midway MUST treat an absent list as empty
+(`api.NewRevokedSet`, which lowercases each entry, `core/api/api.go:801-816`).
+
+**`version`.** The coordinator MUST give two configurations the same `version` exactly when they agree in every
+field other than `version`, `issued` and `lease_expires` (routes, keys, gate domain, sign-in URL, callback
+origin, revoked serials), whenever and by whichever coordinator process they are built, and MUST NOT send 0.
+The long-poll of §2.3 and the daemon's `gate` call (§3) rely on this: a `version` that changed with time
+alone would answer every poll at once, and one that didn't change with the routes would withhold them.
+Upstream computes it as the first 8 bytes (big-endian) of SHA-256 over the Go `encoding/json` encoding of
+the `GateConfig` with `version` 0 and both times at Go's zero time, replacing a result of 0 by 1
+(`master/coord/gate.go:175-182`). Midway and the daemon never recompute it; they MUST compare it for
+equality only and MUST NOT order versions (a newer configuration may have a smaller one).
+
+### 2.2 `GateRoute` (`core/api/api.go:752-773`)
+
+| JSON | Type | Encoding | Meaning |
+|---|---|---|---|
+| `id` | string | | route ID |
+| `host` | string | | full public name `<label>.<gate_domain>` |
+| `target_fqdn` | string | | target node FQDN `<node>.<tranche>.<mesh_domain>`; it changes when the target is renamed (§2.5) |
+| `target_ip` | netip.Addr | text (e.g. `"10.97.0.7"`) | target mesh IPv4: the target node's address in `mesh_cidr`, so always a private address (00 §5.3). Midway serves no route whose `target_ip` is anything else (below) |
+| `target_port` | uint16 | | upstream port |
+| `upstream_scheme` | string | | `http` or `https` |
+| `access` | string | | `public`, `user` or `mesh` |
+| `paths` | []string | always present, non-empty (store validation) | path-prefix allowlist |
+| `methods` | []string | omitempty | method allowlist, compared without regard to case; absent means GET and HEAD. Each is one of `GET`, `HEAD`, `POST`, `PUT`, `PATCH`, `DELETE`, `OPTIONS` in any case (`core/model/model.go:747-748`) |
+| `body_limit` | int64 | omitempty | max request body bytes; absent means unlimited |
+| `rate` | string | omitempty | `N/s`, `N/m` or `N/h` requests per client; absent means midway's default (20/s). `N` is a plain decimal number above 0: digits with at most one point, no sign, exponent, `Inf` or `NaN` (`CheckRate`, `core/model/model.go:773-795`) |
+| `jail` | string | omitempty | `N/<Go duration>`: `N` strikes within the duration jail a client for the duration; absent means midway's default (30/10m). `N` is a whole number above 0 (digits only) and the duration is above 0 (`CheckJail`, `core/model/model.go:797-811`) |
+| `geo` | string | omitempty | country rule (non-empty means fail closed: midway has no data for it) |
+| `deny_anonymizers` | bool | omitempty | if true, fail closed (no data either) |
+| `review_at` | time | RFC 3339 nanoseconds | review date |
+| `cross_origin` | bool | omitempty | on a `user` or `mesh` route: pages of other origins may send state-changing requests and open WebSockets (§7). Absent means they are refused |
+| `compress` | bool | omitempty | midway may gzip compressible responses the upstream sent uncompressed (§7). The coordinator sends `true` only for `access = public` routes, whatever the stored row says (`master/coord/gate.go:171-173`); midway ignores it on any other route |
+| `extra` | map | omitempty | never set by upstream |
+
+**Route selection** (`master/coord/gate.go:149-174`). A route is included if all of these hold, in store order
+(ascending route ID):
+
+- `status == "active"`,
+- `now < review_at`,
+- its gate is this node (`gate_node_id == caller`) **or** this node's tranche (`gate_tranche_id == caller.tranche`),
+- its `rate`, `jail` and `methods` pass the checks in the table above (`Route.CheckRules`,
+  `core/model/model.go:750-771`),
+- the target node exists and is `Active`.
+
+Routes whose target is inactive are silently omitted, so they fail closed.
+
+**Rules that can't be read.** Both sides fail closed, and a replacement MUST do the same on its side:
+
+- The coordinator MUST NOT store an **active** route whose rules fail the checks (a disabled one may keep
+  them; `Route.Validate`, `core/model/model.go:732-739`), MUST refuse `compress` on a route that isn't
+  `public` (`core/model/model.go:726-728`), and MUST leave an active route stored with such a rule (from
+  before the checks existed) out of every `GateConfig` until it is corrected.
+- Midway does not serve a route whose `rate` or `jail` it can't parse (503 `route misconfigured`), nor one
+  whose `host` is not exactly one lowercase DNS label directly under a valid `gate_domain` (no table entry
+  and no certificate; §7). `midway routes` lists both kinds as `not served: "<host>": <reason>`.
+- From round-9 midway does not serve a route whose `target_ip` is not a private address either: once an
+  IPv4-mapped IPv6 address is unmapped, it must be in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16` or
+  `fc00::/7` (`targetAddr`, `midway/gate/gate.go:310-321`). Loopback, link-local, public, shared
+  (`100.64.0.0/10`), documentation, multicast and unspecified addresses and an absent `target_ip` all fail.
+  Such a route keeps its table entry and its certificate, every request on it gets 503 `route misconfigured`
+  (§7 step 4), midway opens no connection to the address, and `midway routes` lists it with the reason
+  `target address <ip> is not a mesh address`. Midway checks `host`, `rate`, `jail` and `target_ip` in that
+  order and reports the first that fails. A coordinator never sends such a route, because every mesh address
+  is private (00 §5.3); the rule is the gate's own check of that, and a replacement gate MUST apply it. A
+  replacement coordinator whose nodes had other addresses would have none of its routes served.
+
+### 2.3 Long-poll: `GateConfigRequest`
+
+Source: `core/api/api.go:735-750`, `master/coord/gate.go:86-134`.
+
+| JSON | Type | Encoding | Meaning |
+|---|---|---|---|
+| `known_version` | uint64 | number, omitempty | `version` of the `GateConfig` the caller holds |
+| `lease_expires` | time | RFC 3339, omitted when zero | `lease_expires` of that same `GateConfig`, as received |
+
+A request **polls** when `known_version` is not 0 **and** `lease_expires` is not the zero time. Any other
+request (no body, `{}`, only one of the two) is answered at once with 200 and the configuration.
+
+For a polling request the coordinator builds the caller's current configuration `cfg` (with `issued` = now)
+and answers **200 with `cfg` at once** if any of these holds (`master/coord/gate.go:108-112`):
+
+- `cfg.version != known_version`: the configuration changed;
+- `now >= lease_expires − 5 min` (half of `GateLease`): the lease the caller holds is half over, so it gets a
+  new one;
+- `lease_expires > cfg.lease_expires`: the lease named ends later than one given now would, so it is not one
+  of this coordinator's.
+
+Otherwise it holds the request and evaluates the same conditions again whenever the store changes, a route's
+review date or a node's keys expire, or the named lease reaches its half. The hold ends without a configuration in three ways:
+
+| Event | Answer |
+|---|---|
+| the long-poll deadline, 55 s after the request's body was read (`Coordinator.LongPoll`, `api.DefaultLongPoll`, `core/api/api.go:50`) | **204**, no body. The caller keeps what it has, lease included: a 204 does **not** extend the lease |
+| another polling request from the same node arrives | **429** `replaced by a newer poll from this node`, `Retry-After: 1`. One waiting poll per gate node; the newer one wins. Requests that don't poll neither replace a waiting poll nor are replaced |
+| the client goes away | nothing |
+
+Requirements:
+
+- The coordinator MUST decide by the `lease_expires` the caller names, not by the lease it last sent that
+  node, and MUST NOT need any memory of earlier answers: an answer that was lost on the way can't be told
+  from one that arrived, and a restart of the coordinator must change nothing.
+- A caller that polls MUST send both fields from one and the same `GateConfig`, unchanged, and MUST treat 204
+  as "still that configuration, still that lease". Because the coordinator answers with a new lease once
+  the named one is half over, a caller that keeps polling always holds a lease with at least 5 minutes left,
+  minus the time one answer takes.
+- A caller MUST tolerate a 200 that carries the version it named (the coordinator sends one at half of the
+  lease) and MUST then not ask again at once: wait about 30 s, or pace as midway does (§3, Refresh).
+
+Example (placeholder names and documentation values):
+
+```json
+{"version":10449310297581043718,"issued":"2026-12-04T09:00:00.123456789Z","lease_expires":"2026-12-04T09:10:00.123456789Z",
+ "gate_domain":"gate.example.net","sign_in_url":"https://control.example.net/midway/authorize",
+ "assertion_key":"q1b7...32 bytes...=","mesh_root":"MIIB...DER...",
+ "routes":[{"id":"r_01","host":"calendar.gate.example.net","target_fqdn":"cal-1.cloud.mesh.example.net",
+   "target_ip":"10.97.0.7","target_port":8443,"upstream_scheme":"https","access":"user",
+   "paths":["/"],"review_at":"2027-05-01T00:00:00Z"}],
+ "callback_origin":"https://control.example.net",
+ "revoked_serials":["1f3a9c0e5d"]}
+```
+
+**Interop note:** `version` uses the full range of a uint64. A JSON reader that goes through IEEE doubles
+(above 2^53) corrupts it and then never sees "unchanged"; parse it as a 64-bit unsigned integer.
+
+A polling request for that configuration:
+
+```json
+{"known_version":10449310297581043718,"lease_expires":"2026-12-04T09:10:00.123456789Z"}
+```
+
+### 2.4 When `gate_domain` changes (new since v0.6.0-next)
+
+`gate_domain` only names where routes are published, and from this release it can be changed after
+`master init` with `master config set gate_domain <domain>` (13 §13.6.10; `master/hostctl/relay.go:330-357`,
+`master/db/db.go:337-361`). A route's stored `host` is its label alone (13), so the change moves **every**
+route from `<label>.<old>` to `<label>.<new>` at once; nothing per route is edited.
+
+`master init` gives it its first value, and from round-9 has no built-in one: `-gate-domain` is required, as
+`-control-host`, `-mesh-domain`, `-mesh-cidr` and `-admin` are, and an init that lacks one of the five fails
+with `init: -control-host, -mesh-domain, -gate-domain, -mesh-cidr and -admin are required`
+(`master/cmd/master/main.go:115-131`; 13). Through `2b5e305` the three names defaulted to one network's own.
+
+**Coordinator.**
+
+- The command stores the new value (lowercased, a trailing dot removed) after the deployment checks of
+  00 §5.1 with the new value in place, and refuses it while a DNS record's name is the new domain or a name
+  above it (`dns name "<name>" would override the gate domain <domain>; delete it first`). It prints
+  `gate_domain = <domain> (restart master to publish routes under it; point *.<domain> at the gates first)`.
+- **The running coordinator keeps the old domain until it restarts**: `master serve` reads the deployment
+  variables once, when it starts (`master/cmd/master/main.go:241-246`), and builds `GateConfig.gate_domain`,
+  every `GateRoute.host` and the `host` it accepts at `/midway/authorize` from that copy
+  (`master/coord/gate.go:48,146`). Until the restart gates are still sent the old names, and sign-ins for
+  the old names still succeed.
+- After the restart `gate_domain` and every route `host` in a `GateConfig` carry the new domain. `version`
+  (§2.1) differs for that reason alone, so a gate that names the old version is answered at once. The
+  route-assertion key, the mesh root and the callback origin do not change. `/midway/authorize` then accepts
+  only the new names: a request whose `host` is an old name gets 403 `no such protected route` (§4), so a
+  sign-in a browser started under the old name fails and has to start again under the new one.
+- The root CA certificate is not reissued: its excluded names keep the `gate_domain` it was made with
+  (01 §3.1). A coordinator MUST NOT rely on the excluded name for anything; the root permits no name outside
+  `mesh_domain`, and `gate_domain` can never be inside `mesh_domain` (00 §5.1 rule 5).
+- A replacement coordinator that applies the change without a restart MUST switch `gate_domain`, every
+  route `host` and the accepted `host` of `/midway/authorize` together, in one configuration: a `GateConfig`
+  whose routes are not directly under its own `gate_domain` is one whose routes midway does not serve (§2.2).
+
+**Interop note:** between `config set gate_domain` and the restart, host commands answered by the running
+coordinator still print route names under the old domain (`master route add`, `master route list`), while
+`master config show` reads the stored value and shows the new one; DNS record checks (13) already use the
+stored, new value.
+
+**Gate.** A gate MUST take `gate_domain` and the route names from each configuration it receives and MUST
+NOT keep either from an earlier one or from its own settings. Upstream midway, on the first configuration
+that carries the new domain (`install`, `midway/gate/gate.go:242-308`; `midway/cmd/midway/main.go:221-243,325-424`):
+
+- serves the routes under their new names and answers the new apex; a request whose `Host` is an old name
+  is an unknown host (404, §7 step 3), and with ACME a TLS handshake that names an old name fails as soon
+  as its certificate is no longer managed (next item);
+- requests a certificate for each new route name and for the new apex, and stops renewing the old names'
+  certificates (from round-9 the stored ones, with their keys, are removed from its disk once the old names
+  have had no route for 24 hours, §7 "Errors and TLS"). With ACME this needs the new names to resolve to the gate
+  **before** the coordinator restarts, which is why the command says to point `*.<domain>` at the gates
+  first; until a name has a certificate its TLS handshakes fail. A gate started with `--tls-cert` needs a
+  certificate that covers the new names;
+- closes the WebSockets of every route (each route's old name is gone, §7 "Upgraded connections"), and
+  starts new upstream connections for the routes under their new names;
+- no longer accepts the sessions and sign-in state it issued for the old names: both are bound to the route
+  host (`aud`, the state MAC, and `__Host-` cookies, which browsers send to the old host only), so every
+  visitor signs in again.
+
+**Client.** Nothing changes for a node that is not a gate host: `gate_domain` is in no network map. The
+daemon on a gate host has nothing to do either, but it MUST hand each `GateConfig` on as received (§3,
+obligation 4) and MUST NOT compare `gate_domain` or route names with those of an earlier configuration. Its
+held poll ends with an error when the coordinator restarts; midway keeps what it has until its lease ends
+(§3, Refresh) and gets the new configuration with its next call.
+
+### 2.5 When a node is renamed (owners rename their nodes from v0.5.15)
+
+A route's public name is its own label under `gate_domain` and names no node, so renaming a node changes no
+route `host`, no public certificate, no session and nothing about sign-in. What it does change depends on
+which node is renamed. An admin could always rename a node (`master node rename`, 13 §13.6.4). From v0.5.15
+the node's owner can too, on the node (`subspace rename`, which sends `POST /api/v1/node/rename`; 03, 12) or
+on the account page (02). All three end in one function with the same effects (`RenameNode`,
+`master/coord/rename.go:51-73`), so a gate needs nothing new for v0.5.15: it sees owners' renames exactly as
+it saw admins'.
+
+**The new name.** It is checked as a name at enrollment is (00 §5.2). From round-9 that includes not being a
+top-level domain's label, for new names only (`validate.NodeName`, `core/validate/validate.go:32-46`,
+`core/validate/tld.go`): a node that held such a name before keeps it, so a `target_fqdn` may still begin
+with one, and a gate MUST NOT refuse or rewrite a `target_fqdn` on that ground. Route labels are not checked
+against that list (§10).
+
+**The target of a route is renamed.**
+
+- The route stays, since it names its target by node ID: same `id`, `host`, `target_ip` and `target_port`.
+  Its `target_fqdn` becomes `<new name>.<tranche>.<mesh_domain>`, so `version` (§2.1) changes and a gate
+  waiting on the old version is answered at once (§2.3).
+- Every certificate issued to the node that is still valid is revoked in the same commit, its service
+  certificates included, and their serials are in `revoked_serials` of that configuration (`RetireCerts`,
+  `core/model/model.go:489-502`; §2.1).
+- Midway replaces the route's upstream connections and closes its open WebSockets, because `target_fqdn` is
+  one of the things they depend on (§3; §7 "Upgraded connections"). On an `https` route it then accepts only
+  a certificate with a DNS SAN equal to the new `target_fqdn` or under it (§3). Until the target has renewed
+  its node certificate and holds a service certificate for the new name (03 §7, §8), requests on the route
+  get 502 `upstream unavailable`. An `http` route only reconnects.
+
+**A gate host is renamed.** Its owner can't do it: for a node in a gate tranche (and for a relay) the node
+API answers 403 `{"error":"relays and midway hosts are renamed by an admin (master node rename)"}`, and the
+account page refuses the same rename (`checkOwnRename`, `master/coord/rename.go:75-103`,
+`master/coord/rename.go:141-150`). When an admin renames it, no `GateConfig` changes, since no field names
+the gate node, but the node's certificates are revoked: its calls to the coordinator, the gate endpoint
+included, are answered 409 until it has renewed (§2; 03 §2.3, §7). Upstream's daemon renews and repeats a
+call that gets 409 (`session.call`, `client/daemon/sync.go:535-563`), so midway sees at most a failed `gate`
+call and keeps the configuration it has meanwhile (§3, Refresh). A client that did not renew would leave
+midway without a new lease, and midway refuses everything once the lease it holds ends.
+
+---
+
+## 3. Client daemon `gate` socket call (normative for the client)
+
+The client daemon MUST implement the socket command `gate`, so that midway never holds the node key
+(`client/daemon/socket.go:307-308`, `client/daemon/gate.go:48-104`). Only a node that serves as a gate needs
+it in practice, but the command and the gate socket are part of every Linux daemon's socket protocol (12).
+
+**Sockets.** The daemon answers `gate` on two Unix stream sockets (`client/daemon/daemon.go:61-83`,
+`client/daemon/daemon.go:212-265`, `client/daemon/socket.go:89-107`):
+
+| Socket | Default path | Daemon flag (`subspace daemon`) | Access | Commands |
+|---|---|---|---|---|
+| gate socket | `/var/run/subspace-gate.sock` | `-gate-socket PATH` (empty disables it) | owner root; group `-gate-group` (default **`midway`**, `DefaultGateGroup`, `client/daemon/daemon.go:79-83`) with mode 0660 if that group exists when the daemon starts and the chown succeeds, else mode 0600 | `gate` only; any other `cmd` gets `{"status":{…},"error":"this socket only answers gate"}`. No peer-credential check. |
+| CLI socket | `/var/run/subspace.sock` | `-socket PATH` | group `subspace` (Linux) / `admin` (macOS), see 12 §12.2.1 | all commands; `gate` is allowed for every caller that can connect |
+
+- Midway uses the **gate socket** by default (`midway/cmd/midway/main.go:41-44`,
+  `midway/cmd/midway/main.go:148`, `midway/cmd/midway/main.go:181`). A replacement client MUST serve
+  `gate` on the gate socket at its default path (unless disabled by flag), and MUST keep serving it on the CLI
+  socket too, for midway instances started with `--socket /var/run/subspace.sock`.
+- The group is looked up once, when the socket is created (`listenSocket`, `client/daemon/daemon.go:247-264`):
+  a group created after the daemon started takes effect only at the daemon's next start.
+- If the gate socket cannot be created, the daemon logs `gate socket unavailable` and runs without it.
+- The daemon first refuses to start at all while another daemon answers `status` on the CLI socket
+  (`CheckNoOtherDaemon`, `client/daemon/socket.go:387-403`, `client/daemon/daemon.go:201`; 12). Otherwise it
+  removes any existing file at each path before listening, so the sockets are recreated on every start and
+  after a self re-exec (`reexec`, 12 §12.2.4).
+
+**Exchange.** Midway writes one JSON object, the daemon replies with one JSON object (newline-terminated by
+`json.Encoder`), and the connection is then closed.
+
+**Request**, exactly as midway sends it (`midway/cmd/midway/main.go:95-98`,
+`midway/cmd/midway/main.go:124`):
+
+```json
+{"cmd":"gate"}
+{"cmd":"gate","known_version":10449310297581043718}
+```
+
+`known_version` (`client/daemon/socket.go:34-39`) is the `version` of the `GateConfig` midway holds. It is left
+out (Go `omitempty`; 0 means the same) when midway wants the configuration whatever its version: at startup,
+for `midway routes`, and in the second half of its lease (Refresh, below).
+
+**Response.** The daemon's generic `Response` object (`client/daemon/socket.go:43-61`):
+
+- `status` is always present but, for `gate`, is the Go zero `Status` (the daemon does not fill it for this op;
+  12 §12.2.4); midway ignores it.
+- On success: `"gate": <GateConfig>`.
+- `"unchanged": true` and no `gate`: the configuration is still the one the request named. Only ever sent in
+  answer to a request with a non-zero `known_version`.
+- On failure: `"error": "<text>"` and no `gate`.
+
+```json
+{"status":{...},"gate":{"version":10449310297581043718,"issued":"...","lease_expires":"...", ... }}
+{"status":{...},"unchanged":true}
+{"status":{...},"error":"the tunnel is down (subspace up)"}
+{"status":{...},"error":"coordinator: only active nodes in a gate tranche get route configuration (HTTP 403)"}
+```
+
+Midway reads only `error`, `gate` and `unchanged`, in that order (`midway/cmd/midway/main.go:100-143`):
+
+- a non-empty `error` is a failure,
+- otherwise a non-null `gate` is the configuration, and midway takes it on even if its `version` is the
+  one it named (that is how its lease is renewed),
+- otherwise `unchanged: true` means it keeps what it has. Its lease is **not** extended. In answer to a
+  request without `known_version` it is a failure (`midway/gate/gate.go:195-199`),
+- anything else is a failure (`daemon returned no gate configuration`),
+- a connect failure is reported as `subspace daemon socket <path>: <err> (is midway's user in the midway
+  group?)` (`midway/cmd/midway/main.go:112-115`).
+
+**Timing and bounds** (`client/daemon/socket.go:168-261`, `client/daemon/gate.go:16-28`):
+
+| What | Value |
+|---|---|
+| Request size | at most 64 KiB; a larger one gets `{"status":{…},"error":"request too large"}` |
+| Time to send the request | 10 s from accept |
+| Time for the daemon to answer | 30 s; 85 s for a `gate` with a non-zero `known_version` (`gateCallWait`) |
+| Connections served at once | gate socket: 8; CLI socket: 32 from group members and 16 from root, counted separately. One more gets `{"status":{…},"error":"the daemon is answering too many callers; try again in a moment"}` and is closed |
+| Callers waiting for a change at once | 4, both sockets together (`maxGateWaiters`); one more is answered at once with the whole configuration |
+| Midway's own deadline for the call | 30 s without `known_version`, 100 s with it (`midway/cmd/midway/main.go:77-84`, `midway/cmd/midway/main.go:119-123`) |
+
+**Daemon obligations:**
+
+1. With no tunnel session, return `the tunnel is down (subspace up)` (`client/daemon/daemon.go:1744-1753`).
+2. **Fetch at once** when the request has no `known_version` (or 0), when the daemon has not handed out a
+   configuration since it started or since `logout`, when `known_version` is not the `version` of the
+   configuration it handed out last, or when 4 callers already wait: `POST /api/v1/node/gate` with the node
+   certificate and a body without `known_version` and `lease_expires` (v0.5.16 sends `{}`), 20 s timeout.
+   Return the decoded `GateConfig` and remember it as the one handed out
+   (`client/daemon/gate.go:62-74`, `client/daemon/gate.go:106-121`).
+3. **Wait for a change** otherwise: long-poll the coordinator (§2.3) with `known_version` and `lease_expires`
+   taken from the configuration handed out last, exactly as received, with a 75 s timeout (55 s hold plus
+   20 s). The daemon runs **one** such poll at a time and every caller that waits shares it, because the
+   coordinator keeps one poll per node and ends the older with 429
+   (`client/daemon/gate.go:75-82`, `client/daemon/gate.go:123-144`, `client/control/control.go:513-534`).
+   Then:
+   - 200: remember the new configuration as the one handed out and return it as `gate`;
+   - 204: return `unchanged: true`;
+   - the poll hasn't ended after 80 s: return `unchanged: true` (`client/daemon/gate.go:83-96`);
+   - anything else: return the error.
+4. Return the decoded `GateConfig` unchanged. Every field in §2.1 and §2.2, `revoked_serials`, `callback_origin`,
+   `cross_origin` and `compress` included, must survive the round trip, and `version` must survive exactly (see
+   the interop note in §2.3).
+5. On non-200/204 responses, return the error text as `coordinator: <error> (HTTP <code>)`
+   (`client/control/control.go:184`, `client/control/control.go:236-244`).
+6. The daemon does **not** itself check that it is in a gate tranche; the coordinator enforces that.
+7. `logout` forgets the configuration handed out (`client/daemon/daemon.go:1414-1416`): the next enrollment
+   may be with another coordinator.
+
+A replacement client:
+
+- MUST accept `known_version` in the request. It MAY ignore it and answer every `gate` at once with the
+  configuration: midway then asks every `--refresh` (30 s).
+- MUST NOT answer `unchanged` to a request without a non-zero `known_version`, and MUST NOT answer `unchanged`
+  unless the coordinator's configuration for this node was, at some point during the call, still at the
+  version named (a 204 to a poll that named it, or a poll for it still being held). In particular it MUST
+  NOT answer `unchanged` from a cache without asking the coordinator: `unchanged` tells midway that no
+  route, key or revoked serial has changed.
+- MUST answer a held call before midway's 100 s deadline for it; v0.5.16 answers within 85 s.
+- MUST NOT send a coordinator poll that names a version and lease from two different configurations, or a
+  lease other than the one it received with that version (§2.3).
+
+**Other client obligations to midway:**
+
+- Keep the tunnel up and the gate node's map current. Midway reaches targets by dialing
+  `target_ip:target_port` with ordinary sockets (5 s dial timeout), so the OS must route mesh addresses through
+  the subspace interface.
+- On the **target** node, admit the gate node on routed ports (see `04`).
+- Give the midway service user access to the gate socket: create the `midway` group (or whatever
+  `-gate-group` names) **before the daemon starts** and put the user in it. It does not need the CLI group
+  `subspace`. `subspace install` does not create this group (12); the reference host script creates group and
+  user `midway` before installing the daemon (`deploy/next/install-midway.sh:39-42`).
+- A gate node gets no SSH certificates: the coordinator refuses `sshcert` for any node in a gate tranche with
+  `gate nodes get no SSH certificates` (`master/coord/ssh.go:258-264`; 09).
+- For `upstream_scheme = https`, the target serves a mesh **service certificate** (see `01`, `03`
+  `/api/v1/node/service-cert`). Midway verifies it as follows (`verifyUpstream`,
+  `midway/gate/proxy.go:174-198`), on every new connection and also when a TLS session is resumed
+  (`midway/gate/proxy.go:120-144`):
+  - the chain must verify to `mesh_root` (default `x509.Verify` options: ServerAuth EKU, current time), with the
+    other presented certificates as intermediates,
+  - the leaf's serial MUST NOT be in `revoked_serials` (`upstream certificate is revoked`),
+  - one of the leaf's DNS SANs must equal `target_fqdn` or end with `"." + target_fqdn`.
+
+  A route keeps its upstream connections across refreshes for as long as its scheme, target address,
+  `target_fqdn` and (for https) `mesh_root` stay the same (`upstreamKey`, `midway/gate/proxy.go:35-85`,
+  `midway/gate/gate.go:283-291`). A change of `revoked_serials` applies at once to every new handshake on the
+  existing transport, but replaces the transport (closing its connections and the route's WebSockets) only
+  when the serial of a certificate one of its connections was opened with is among the new list, or when it
+  has accepted more than 64 different certificates (`upstream.admit`, `maxAccepted`,
+  `midway/gate/proxy.go:53-57`, `midway/gate/proxy.go:149-172`). So a newly revoked serial takes effect for
+  the next request; revoking an unrelated certificate (deleting any node) no longer ends every WebSocket.
+
+**Refresh (informative)** (`midway/gate/gate.go:187-239`, `midway/gate/gate.go:375-427`):
+
+- Midway fetches at startup and then calls the daemon again and again, at most once per `--refresh`
+  (default 30 s) on average, with two calls saved up. A call the daemon held for 30 s or longer is followed
+  by the next at once, so a route change reaches midway when it is made; a daemon that answers at once is
+  asked every 30 s.
+- It names its `version` only during the first half of the lease, measured from when the configuration
+  arrived by its own clock, and only if that half is at least 3 minutes. Otherwise it asks for the whole
+  configuration (no `known_version`), so the lease is renewed well before it ends whatever the daemon does.
+- On failure it keeps the cached config until `lease_expires`. With no config, or after the lease, it
+  answers 503 `gate configuration unavailable` (`midway/gate/gate.go:562-565`), and it also closes every open
+  upgraded connection (WebSocket) when the lease ends (§7).
+
+---
+
+## 4. `GET /midway/authorize` (coordinator web)
+
+Source: `master/web/web.go:1062-1116`, `master/coord/gate.go:186-231`.
+
+**The gate's side** (`startSignIn`, `midway/gate/session.go:85-115`). Midway answers a request on a `user` route
+that has no session as follows:
+
+1. Not a top-level navigation (a GET with `Sec-Fetch-Mode: navigate`, or with an `Accept` header containing
+   `text/html`): 401 `sign-in required`.
+2. A navigation whose `Sec-Fetch-Site` is `cross-site` or `same-site` (started by another site's page, or
+   another route's, since routes are same-site with each other): **401 with a link page** and no state
+   cookie (`signInPage`, `midway/gate/session.go:117-136`). The page is `text/html; charset=utf-8` with
+   `Cache-Control: no-store`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`,
+   `Referrer-Policy: origin` and CSP `default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none';
+   form-action 'none'; base-uri 'none'`; it says `<host> needs you to sign in.` and links to the request URI
+   (or `/` if that is not a safe return path, §5.4) on the route itself. Following the link is a navigation of
+   the route's own origin, which then takes step 3.
+3. Any other navigation (`Sec-Fetch-Site` `same-origin`, `none` or absent): **302** to `sign_in_url`, with
+   `Referrer-Policy: origin` on the 302 so that the browser's request to the coordinator carries
+   `Referer: https://<route host>/` (the origin only):
+
+```
+<sign_in_url>?host=<route host>&return=<request URI>&state=<state>
+```
+
+- The query is `url.Values.Encode()`, so the keys are sorted.
+- `state` is 24 random bytes, base64url without padding (32 chars). It is also set as cookie `__Host-mw_state`
+  (Secure, HttpOnly, SameSite=None, Max-Age 600, Path /; `midway/gate/session.go:24-29,106-107`). The cookie's
+  value is `<state>.<mac>`, where `mac` is base64url (no padding) of HMAC-SHA256 under the gate's per-process
+  key over `"midway-state\x00" ‖ <route host> ‖ "\x00" ‖ <state>` (`midway/gate/session.go:138-151`); the
+  query's `state` is the bare value. The coordinator never sees the cookie.
+
+**Query parameters:**
+
+| Param | Meaning |
+|---|---|
+| `host` | the route's full public name. It MUST equal `<label>.<gate_domain>` of an active route exactly (case-sensitive). |
+| `state` | nonce. Required, 1–128 bytes. It becomes the assertion `nonce`. |
+| `return` | path to return to on the route. If it does not start with `/`, starts with `//`, or contains a control byte (`< 0x20`, `0x7f`) or `\`, it is replaced by `/` (`plainPath`, `master/web/web.go:233-243`). |
+
+**Coordinator behavior:**
+
+1. **No web session:** 303 to `/?next=` + url.QueryEscape(request URI). `/midway/authorize` is one of the pages
+   sign-in may return to (`master/web/web.go:212-231`); see `02`. `/zp/authorize` is no longer a route of the
+   coordinator (it gets the mux's 404) and no longer a page sign-in returns to. The sign-in that follows is
+   under the coordinator's sign-in limits (02; from round-9 its table of sign-ins in progress also has a cap
+   per IPv4 /16 or IPv6 /32). `/midway/authorize` has no limit of its own before there is a session.
+2. **Route check:** look up an active route with `RouteHost(r) == host` and `now < review_at`, where
+   `RouteHost(r) = r.host + "." + gate_domain` (exact byte compare; route `host` labels are unique in the store,
+   `master/db/db.go:591-593`). The user ID must be in `allowed_users`, or in the members of a
+   group whose ID is in `allowed_groups`. The `return` parameter is normalized (rule in the table above) before
+   these checks; the order of the error checks is: rate limit (item 3), route key, `state`, route
+   lookup/`public`, membership (`master/web/web.go:1078-1089`, `master/coord/gate.go:188-219`).
+3. **Rate limit:** every request that reaches this point takes a token from the signed-in user's limit for
+   read requests, a bucket of 60 refilled with one a second and shared with the other pages and API reads of
+   that user (`limitUser(s.asks, …)`, `master/web/web.go:1081-1084`, `master/web/web.go:84-85`; see `02`),
+   because each success is a signature. Without a token the answer is the HTML error page with **429**, title
+   `Slow down` and the text `too many requests; wait a moment and try again` (`master/web/web.go:88`); no
+   assertion is signed.
+4. **Errors:** rendered as the HTML error page with **403** and these texts:
+   - `routes are not set up` (no route key),
+   - `missing state` (empty or > 128 bytes),
+   - `no such protected route` (not found, inactive, past review, or `access == public`),
+   - `you are not allowed to use this route`.
+5. **Success:** an assertion is signed (§5) and the answer is 200, an HTML page with these headers
+   (`master/web/web.go:1090-1096`):
+
+   ```
+   Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; form-action https://<host>; frame-ancestors 'none'; base-uri 'none'
+   Referrer-Policy: origin
+   Cache-Control: no-store
+   ```
+
+   `Referrer-Policy: origin` (in place of the site-wide `no-referrer`) makes the browser's POST carry
+   `Origin: https://<control_host>` (and a Referer of the origin alone) instead of `Origin: null`. A coordinator
+   that sends `callback_origin` MUST serve this page so that browsers send that origin.
+
+   The page contains (`master/web/templates/midway_post.html:5-17`):
+
+   ```html
+   <form id="midway-post" method="post" action="https://<host>/_midway/callback">
+     <input type="hidden" name="assertion" value="<token>">
+     <input type="hidden" name="state" value="<state>">
+     <input type="hidden" name="return" value="<return>">
+     ...
+   </form>
+   ```
+
+   The form's `action` is `"https://" + host + "/_midway/callback"` (`master/coord/gate.go:230`): the callback
+   path is fixed by the coordinator, so a gate MUST serve its callback at exactly `/_midway/callback`.
+
+6. **Posting by itself or after a click** (`midwayFromRoute`, `master/web/web.go:1104-1116`). The coordinator
+   decides from the request headers whether the browser came from the route or from the coordinator itself:
+   - it did if `Sec-Fetch-Site` is absent, `same-origin` or `none`;
+   - otherwise it did if the `Referer` parses as a URL with scheme `https`, no user info, and a host
+     (`host[:port]` as written) equal to the `host` parameter, compared case-insensitively.
+
+   If it did, the page links `midway.js`, which submits the form on `DOMContentLoaded`; a `<noscript>` Continue
+   button is the fallback, and the title is `Signing you in`. If it didn't (a navigation started by another
+   route's or another site's page), the page links **no script**, its title is `Sign in to <host>`, and the
+   form shows `Sign in to <host> as <username>?`, `Only continue if you just opened <host> yourself.` and a
+   submit button `Sign in to <host>` (`master/web/templates/midway_post.html:1-18`, `master/web/static/midway.js`).
+   The assertion in the page is the same either way, so a click later than its 60 s lifetime gets
+   `sign-in failed` at the callback (§5.4).
+
+   The page links the script and style sheet under names that carry a hash of their content,
+   `/static/midway.<12 hex>.js` and `/static/app.<12 hex>.css` (`master/web/static.go:17-69`; see `02`); the plain
+   names are still served. The assertion is **never** placed in a URL. The browser posts it as
+   `application/x-www-form-urlencoded`.
+
+**Interop notes:**
+
+- The usual flow posts without a click: the gate's 302 sends the route's origin as `Referer`, and after a
+  fresh sign-in the browser comes back to `/midway/authorize` from the coordinator's own pages
+  (`Sec-Fetch-Site: same-origin`). It takes a click when the browser sends `Sec-Fetch-Site: cross-site` or
+  `same-site` and no matching `Referer`: a link from a route page served with `Referrer-Policy: no-referrer`
+  once that route's session has expired, any gate that does not set `Referrer-Policy: origin` on its
+  redirect, and a gate listening on a port other than 443 (its `Referer` host carries `:<port>`, which
+  never equals `host`).
+- A replacement gate MUST send `Referrer-Policy: origin` (or a policy that keeps the origin) on its redirect to
+  `sign_in_url`, or every sign-in through it takes the extra click.
+
+Note: the coordinator also signs assertions for `access == mesh` routes; it rejects only `public`. Midway
+answers `mesh` routes with 403 before any redirect, so in practice this is unreachable.
+
+---
+
+## 5. Assertion (normative)
+
+Source: `core/api/api.go:818-875`, `master/coord/gate.go:220-230`.
+
+### 5.1 Payload
+
+`Assertion` is JSON. The field order below is as Go marshals it.
+
+| JSON | Type | Value set by coordinator |
+|---|---|---|
+| `aud` | string | the route host (`host` param) |
+| `sub` | string | user ID |
+| `name` | string | username. Midway forwards it upstream as `Midway-User`. |
+| `nonce` | string | the `state` param |
+| `jti` | string | 18 random bytes, base64url without padding (24 chars) |
+| `iat` | time | now (UTC, RFC 3339 with nanoseconds) |
+| `exp` | time | `iat + 60 s` (`MaxAssertionLifetime`) |
+| `auth` | string | session auth class: `classical` or `pq` |
+| `session_max` | time | `min(now + 15 min, classical cutoff if auth == classical)` |
+
+### 5.2 Token encoding and signature
+
+```
+token = base64url_nopad(payload) "." base64url_nopad(sig)
+sig   = Ed25519(route_key, "subspace-midway-assertion-v1\x00" || payload)
+```
+
+- The context prefix is 29 bytes: the 28 ASCII bytes `subspace-midway-assertion-v1` followed by one NUL byte
+  (`core/api/api.go:834`; hex `73756273706163652d6d69647761792d617373657274696f6e2d763100`). Through
+  v0.6.0-next it was `subspace-zeropoint-assertion-v1\x00` (32 bytes): an assertion signed under one context
+  never verifies under the other.
+- The signature covers the payload bytes exactly as transmitted.
+- The route key is the coordinator's single, global `route-assert` Ed25519 key (`master/ca/ca.go:293`). It is
+  **not** an sx1 suite key (06): apart from the context, the assertion format is unchanged from v0.5.12. Its
+  public half is
+  `assertion_key` in `GateConfig`.
+
+### 5.3 Verification
+
+`VerifyAssertion(key, token, aud, now)` (`core/api/api.go:847-871`). Any verifier MUST apply all of these:
+
+1. Split at the first `.`. Base64url-decode both parts (raw, no padding).
+2. Verify Ed25519 over the context plus the payload. The key MUST be 32 bytes.
+3. JSON-decode. Unknown fields are ignored.
+4. Require `aud == expected route host`.
+5. Require all of:
+   - `exp − iat ≤ 60 s`,
+   - `now < exp`,
+   - `now ≥ iat − 1 min` (one minute of clock-skew allowance).
+6. Require non-empty `jti`, `nonce` and `sub`.
+
+### 5.4 Midway callback
+
+The callback is `POST /_midway/callback`, on `user` routes only (`midway/gate/gate.go:612-616`,
+`midway/gate/session.go:193-264`). Midway reaches it only after the checks every request on the route gets
+(§7: Host, lease, route rules readable, jail, rate and requests in flight, geo, canonical path); the path and
+method allowlists and the cross-origin check (§7 step 10) do not apply to it: the form is posted by the
+coordinator's page, which is another origin. Midway processes it as follows:
+
+1. The request body is limited to 16 KiB and parsed as a form.
+2. The `Origin` header MUST come from the coordinator's sign-in page (`callbackFromCoordinator`,
+   `midway/gate/session.go:153-170`): with `callback_origin` set it MUST equal that origin (case-insensitive, a
+   trailing `/` of `callback_origin` ignored), and nothing else is accepted, an absent `Origin` included; with
+   no `callback_origin` (a coordinator whose page sends `Origin: null`) `null`, no `Origin`, or the scheme and
+   host of `sign_in_url` pass. Otherwise 403 `sign-in must come from the coordinator's page`. A page of any
+   other origin (another route's included) can't post an assertion it obtained to a route's callback.
+3. The `state` form field MUST be non-empty, and one `__Host-mw_state` cookie MUST equal `<state>.<mac>` for
+   this route (§4; constant-time compare). Every cookie the request carries under that name is tried and one
+   match is enough, so a cookie planted under the same name can't hide the real one; the session cookie is read
+   the same way (`midway/gate/session.go:52-77`, `midway/gate/session.go:213-228`). A cookie planted from
+   elsewhere in the registrable domain (a nameless cookie older browsers send back under this name, or one set
+   by another route) carries no MAC that verifies for this gate and route.
+4. `VerifyAssertion(cfg.assertion_key, assertion, route.host, now)` must pass, and `nonce` must equal the
+   `state` field.
+5. `jti` must not be in the in-memory replay cache. Entries are kept until `exp + 1 min`.
+6. Midway then sets a session cookie:
+   - name `__Host-mw_session`; value `base64url(session JSON) "." base64url(HMAC-SHA256 of that JSON)`,
+     both unpadded, under the gate's per-process random key; the JSON is `{"sub","name","aud","exp"}` with
+     `aud` the route host (`midway/gate/session.go:38-50`). The value is opaque to everything but the gate
+     process that made it,
+   - Secure, HttpOnly, SameSite=Lax, Path /,
+   - expiry `min(session_max, now + 15 min)`, or `now + 15 min` if `session_max` is zero.
+7. It clears the state cookie (`Max-Age=-1`) and redirects with 303 to the `return` form field if it is a safe
+   same-origin path, else to `/` (`safeReturn`, `midway/gate/session.go:172-187`). Safe means all of: it starts
+   with `/` but not `//`; it contains no `\` and no control byte (`< 0x20`, `0x7f`), neither raw nor after
+   percent-decoding; its percent-decoded form does not start with `//`; and it parses as a URL with no scheme,
+   host, user info or opaque part. This is stricter than the coordinator's normalization (§4), which does not
+   look at percent-encoded bytes.
+
+Midway logs each session it creates (`session created`: user name and ID, route, client address, `auth`,
+expiry; no assertion, cookie or state value).
+
+Errors:
+
+| Status | Text | When |
+|---|---|---|
+| 405 | `method not allowed` | method other than POST |
+| 400 | `bad request` | form parse failed |
+| 403 | `sign-in must come from the coordinator's page` | `Origin` is not the coordinator's (step 2) |
+| 403 | `sign-in state mismatch; start again` | no state cookie, empty `state` field, or no cookie carries the field's value with a valid MAC for this route |
+| 403 | `sign-in failed` | assertion rejected (including one that expired while the confirm page of §4 waited for a click) |
+| 403 | `sign-in failed (replayed)` | `jti` already used |
+
+---
+
+## 6. Constants
+
+| Name | Value | Source |
+|---|---|---|
+| `GateLease` | 10 min | `master/coord/gate.go:26` |
+| Lease age at which a poll is answered with a new lease | `GateLease / 2` = 5 min before `lease_expires` | `master/coord/gate.go:108` |
+| Coordinator long-poll hold | 55 s (`api.DefaultLongPoll`) | `core/api/api.go:50`, `master/coord/gate.go:94` |
+| Gate endpoint rate limit | 20, then one per 5 s, per node | `master/coord/limits.go:72` |
+| Request body deadline / size (coordinator) | 15 s / 1 MiB | `master/coord/nodeapi.go:62`, `core/api/api.go:49` |
+| `RouteSessionTTL` | 15 min | `master/coord/gate.go:29` |
+| `MaxAssertionLifetime` | 60 s | `core/api/api.go:837` |
+| Assertion context | `"subspace-midway-assertion-v1\x00"` (29 bytes) | `core/api/api.go:834` |
+| Coordinator sign-in path / gate callback path | `/midway/authorize` / `/_midway/callback` | `master/web/web.go:196`, `master/coord/gate.go:147,230`, `midway/gate/session.go:28` |
+| Gate cookies | `__Host-mw_state`, `__Host-mw_session`; namespace prefix `__Host-mw_`, and `__Host-zp_` kept out of upstream traffic only | `midway/gate/session.go:25-27,31-36` |
+| `state` max length (coordinator) | 128 bytes | `master/coord/gate.go:193` |
+| `/midway/authorize` per-user limit | 60, then one per second (shared with other reads) | `master/web/web.go:84-85` |
+| Daemon fetch / poll / socket-call time | 20 s / 75 s / 85 s | `client/daemon/gate.go:16-23` |
+| Daemon callers waiting for a change | 4 | `client/daemon/gate.go:27` |
+| Daemon gate-socket connections at once | 8 | `client/daemon/socket.go:195` |
+| Daemon default gate socket / group | `/var/run/subspace-gate.sock` / `midway` | `client/daemon/daemon.go:80-83` |
+| Midway socket-call deadline | 30 s; 100 s when it names a version | `midway/cmd/midway/main.go:81-84` |
+| Midway refresh | at most one call per 30 s on average, two saved up | `midway/cmd/midway/main.go:188`, `midway/gate/gate.go:401-427` |
+| Lease left when midway stops naming its version | half of the lease; never names it if that half is under 3 min | `midway/gate/gate.go:212-239` |
+| Midway default socket | `/var/run/subspace-gate.sock` | `midway/cmd/midway/main.go:44` |
+| Body read / response write stall (`ReadIdle`, `WriteIdle`) | 60 s each | `midway/gate/exchange.go:30-35` |
+| Slowest transfer (`MinRate`, `ProgressGrace`) | 2048 bytes per second of waiting on the client, after 60 s | `midway/gate/exchange.go:46-53` |
+| Upstream header timeout (`UpstreamHeaderTimeout`) | 5 min (`--upstream-header-timeout`, at least 1 s) | `midway/gate/proxy.go:33` |
+| Long waits (`LongWaitAfter`, `DefaultMaxLongWaitsPerSite`) | past 1 min, 64 per site | `midway/gate/waits.go:18`, `midway/gate/waits.go:23` |
+| Connection caps | 4096 / 64 per client / 256 per site; HTTP listener a quarter | `midway/gate/conns.go:18-29` |
+| WebSockets per site (`DefaultMaxUpgradesPerSite`) | 64 | `midway/gate/conns.go:28` |
+| Certificates an upstream transport remembers (`maxAccepted`) | 64 | `midway/gate/proxy.go:57` |
+| Addresses a route may be proxied to (`targetAddr`) | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` | `midway/gate/gate.go:316-321` |
+| Stored certificate of a name without a route (`goneGrace`, `goneSuffix`) | removed after 24 h; marker file `<name>.pem.gone` | `midway/cmd/midway/main.go:355-363` |
+
+## 7. Midway request handling (informative)
+
+Source: `midway/gate/gate.go:461-705`, `midway/gate/limits.go`, `midway/gate/exchange.go`, `midway/gate/waits.go`,
+`midway/gate/headers.go`, `midway/gate/session.go`, `midway/gate/proxy.go`, `midway/gate/upgrades.go`,
+`midway/gate/conns.go`, `midway/gate/compress.go`.
+
+A **site** below is an IPv4 /24 or an IPv6 /48; a **client** is an IPv4 address or an IPv6 /64. Everywhere
+midway counts clients or sites (rate, jail, in-flight, connection caps, long waits, WebSockets), an IPv6
+address in `2002::/16` (6to4) counts as the IPv4 address in its bits 16–47, and one in `64:ff9b::/96` (NAT64)
+as the IPv4 address in its last 32 bits; IPv4-mapped addresses are unmapped and zones dropped first
+(`embeddedIPv4`, `midway/gate/conns.go:136-157`, `midway/gate/limits.go:43-61`). The address midway reports
+upstream (`Midway-Client-IP` etc.) is the accepted address itself, unmapped but not converted.
+
+**Order of checks** for every HTTPS request (`ServeHTTP`, `midway/gate/gate.go:537-666`); HSTS
+(`max-age=63072000`) is always sent:
+
+1. **Host**: lowercased; it may carry a port only if it equals the HTTPS listener's port (from `--listen`,
+   default 443); the name must be 1–253 bytes of `[a-z0-9.-]`. Anything else is 400 `bad host`.
+   When the TLS connection carried a server name (SNI) and it is not the Host name (case-insensitive, trailing
+   dots ignored), 421 `misdirected request` (`midway/gate/gate.go:547-557`): one route's certificate doesn't
+   carry requests for another. A browser that reused a connection across names (a wildcard certificate)
+   retries on a new connection, as HTTP/2 prescribes for 421. A connection without SNI is served by `Host`
+   alone.
+2. No config, or past `lease_expires`: 503 `gate configuration unavailable`.
+3. Unknown host: the apex `gate_domain` returns `midway\n` (200, `midway/gate/gate.go:566-573`); any other host
+   is 404. A route whose `host` is not one lowercase label directly under a valid `gate_domain` is unknown
+   here (§2.2).
+4. A route whose `rate` or `jail` can't be parsed, or (from round-9) whose `target_ip` is not a private
+   address (§2.2): 503 `route misconfigured`.
+5. Jail (403 `forbidden`), then the client's rate and its requests in flight on the route (429
+   `too many requests`, and a strike of the rate kind).
+6. `geo` or `deny_anonymizers` set: 403 `route rule data unavailable` (no data at v0.5.16).
+7. **Canonical path**: the request URL must have no `RawPath` and no opaque part; the path must start with `/`,
+   be valid UTF-8 once decoded, contain none of the refused characters and equal its `path.Clean` form (a
+   trailing `/` allowed). Otherwise 400 `bad request` and a strike. Refused are `;`, `\`, `%`, control
+   characters (below U+0020, U+007F–U+009F, U+2028, U+2029) and the characters that Unicode normalization or a
+   legacy code page turns into `.`, `/`, `\`, `%` or `;`: U+2024, U+2025, U+FE30, U+FE52, U+FF0E, U+2044,
+   U+2215, U+29F8, U+FF0F, U+2216, U+29F5, U+29F9, U+FE68, U+FF3C, U+FE6A, U+FF05, U+FE54, U+FF1B
+   (`midway/gate/gate.go:494-535`). Other non-ASCII text passes.
+8. Path `/_midway/callback` on a `user` route: §5.4 (a method other than POST gets its 405).
+9. Path prefix or method not allowed: a strike, then 404 `not found`.
+10. **Cross-origin** (`midway/gate/gate.go:622-629`, `midway/gate/headers.go:204-243`): on a route that is not
+    `public` and has no `cross_origin`, a request with a method other than GET, HEAD or OPTIONS, or any request
+    that asks for a WebSocket (`Upgrade` lists `websocket`), is refused with 403 `cross-origin request refused`
+    unless `Sec-Fetch-Site` is `same-origin` or `none`, or `Sec-Fetch-Site` is absent and `Origin` is absent or
+    equals the route's origin (`https://<host>`, with `:<port>` when the listener's port isn't 443; compared in
+    lower case). Not a strike. A request with neither header (not a browser's page) passes.
+11. Access: `public` passes; `user` needs a session (else §4: 401, link page or redirect); `mesh` and unknown
+    modes get 403 `this route's access mode is not available`.
+12. **Body limit**: a `Content-Length` above `body_limit` is 413 `request body too large` and a strike, before
+    the upstream hears of the request. A body without a declared length is cut at the limit while it is
+    forwarded, with the same answer and strike (`midway/gate/gate.go:643-651`, `midway/gate/proxy.go:238-245`).
+13. **WebSockets per site**: after the request headers are cleaned (`Upgrade` survives only as a single
+    `websocket`, below), a WebSocket request whose site already has 64 being served
+    (`--max-websockets-per-site`, 0: no limit) gets 429 `too many open WebSockets`; not a strike. The count
+    runs from before the upstream answers until the connection ends, on every access mode
+    (`midway/gate/gate.go:653-664`, `midway/gate/upgrades.go:21-51`).
+
+A request whose `Sec-Fetch-Site` is `cross-site` or `same-site` (sent by another page, another route's
+included) is refused like any other but never counts as a strike (`midway/gate/gate.go:579-590`).
+
+**Clients, rate and jail** (`midway/gate/limits.go:18-320`):
+
+- Limits are kept per route (by route ID) and client, never across routes.
+- An IPv6 client is also counted as its `/56` and its `/48`, with 4 and 16 times each allowance (rate, burst,
+  requests in flight, strikes); a refusal or jail at any of the three applies. A 6to4 or NAT64 client is an
+  IPv4 client (above).
+- Default rate is 20/s with burst 40; a route's `N/unit` gives rate `N/unit` with burst `max(N, 1)`.
+- One client may have `max(2 × burst, 16)` requests in flight on a route; more get 429. Streams and WebSockets
+  hold a slot while open.
+- Default jail is 30 strikes in 10 min, which jails the client key for 10 min; a route's `N/d` jails after `N`
+  strikes within `d` (a sliding window), for `d`. Refusals for rate or requests in flight count as at most one
+  strike per window.
+- The rate, strike and jail tables each keep at most 100,000 keys, evicting the least recently used.
+
+**Slow and stalled clients** (`midway/gate/exchange.go:19-53`, `midway/gate/exchange.go:118-130`,
+`midway/gate/exchange.go:190-241`, `midway/gate/exchange.go:297-326`):
+
+- Each read of a request body and each write of a response has 60 s (`ReadIdle`, `WriteIdle`). A body that
+  stalls gets 408 `request timeout` (`midway/gate/proxy.go:249-251`); a client that stops reading is cut off.
+- Over one body or one response, the time midway spends waiting on the client may not exceed 60 s plus 1 s for
+  every 2048 bytes moved so far (`MinRate`, `ProgressGrace`); the deadline of each read or write is cut to what
+  is left. Time spent waiting on the upstream is not counted. There is no limit on the whole exchange.
+- On HTTP/2 no write deadline runs on a stream until midway first writes to it (on HTTP/2 a deadline resets the
+  stream when it passes, written to or not, which used to cut long polls at 60 s).
+
+**Waiting for the upstream's answer** (`midway/gate/proxy.go:24-33`, `midway/gate/waits.go:11-103`):
+
+- An upstream may take up to 5 minutes (`--upstream-header-timeout`) to send its response headers; past that
+  the request ends with 502 `upstream unavailable`. Once the headers are in, the upstream may stay quiet for as
+  long as it likes.
+- One minute after midway starts forwarding a request (`LongWaitAfter`), a request still without upstream
+  headers takes one of its site's **long waits**; a site holds at most 64 (`--max-long-waits-per-site`, 0: no
+  limit). When none is left the request is cancelled and answered 504 `upstream timeout` (and logged). The
+  long wait is given back when the headers arrive or the request ends. With a header timeout of 1 minute or
+  less, or no limit, there are no long waits.
+
+**Proxying:**
+
+- The upstream request's `Host` is always the route host (`<label>.<gate_domain>`), never the client's
+  spelling (`midway/gate/proxy.go:220-222`).
+- Midway strips client headers named `Forwarded`, `X-Real-IP`, `Forwarded-For`, `X-Forwarded`, `X-Client-IP`,
+  `Client-IP`, `True-Client-IP`, `CF-Connecting-IP`, `X-Cluster-Client-IP`, `Fastly-Client-IP`,
+  `X-Originating-IP`, `X-HTTP-Method-Override`, `X-HTTP-Method`, `X-Method-Override`, `X-Original-URL`,
+  `X-Rewrite-URL`, the headers an authenticating proxy uses to name the user (so an upstream configured to
+  trust one can't be told the user by the client): `Remote-User`, `X-Remote-User`, `X-WebAuth-User`,
+  `X-Auth-User`, `X-User`, `X-Username`, `X-Email`, `X-User-Email`, `X-Authenticated-User`,
+  `X-Authenticated-Userid`, `X-Authenticated-Groups`, `X-Credential-Identifier`, `X-Userinfo`, `X-Id-Token`,
+  `X-Access-Token`, `X-Preferred-Username`, `X-Goog-IAP-JWT-Assertion`, `X-MS-Token-AAD-Id-Token`,
+  `X-MS-Token-AAD-Access-Token`, `X-Client-Cert`, `X-Client-Verify`, `X-Client-DN`, `X-ARR-ClientCert`; every
+  header whose name starts with `X-Forwarded-`, `Midway-`, `Zeropoint-`, `Remote-`, `X-Remote-`, `X-WebAuth-`,
+  `X-Auth-Request-`, `X-Authentik-`, `X-Pomerium-`, `X-Goog-Authenticated-User-`, `X-MS-Client-Principal`,
+  `X-Amzn-OIDC-`, `CF-Access-`, `X-Consumer-`, `X-SSL-Client`, `SSL-Client` or `X-Client-Cert-`
+  (case-insensitive); and every header whose name contains `_` (`midway/gate/headers.go:11-67`). The names
+  are compared whole and the prefixes at the start of the name, both without regard to case; a header is
+  removed with all its values. Midway names the user only in `Midway-User`. **`Zeropoint-*` is on the list
+  again (round-9).** The gate set `Zeropoint-User` and `Zeropoint-Client-IP` under its earlier name; midway
+  never sets them, and a client-sent header under that prefix no longer reaches the upstream (at
+  v0.6.0-next and at `2b5e305` it did, as the client wrote it). An upstream therefore finds no `Zeropoint-*`
+  header on any request. It MUST take the user from `Midway-User` and the client address from
+  `Midway-Client-IP` (rules below), never from a `Zeropoint-*` header.
+- **Cookies** (`midway/gate/headers.go:69-125`): the `Cookie` header is forwarded byte for byte except for
+  cookies in midway's namespace, which are cut out: a name that starts with `__Host-mw_` or with `__Host-zp_`
+  in any case, or a nameless cookie whose value starts so (`ownCookiePrefixes`,
+  `midway/gate/session.go:24-36`). `__Host-zp_` is the prefix the gate used under its earlier name and is in
+  the namespace again from round-9 (at `2b5e305` such cookies passed to the upstream, and an upstream could
+  set them). Midway sets and reads nothing under it: a `__Host-zp_session` cookie is no session, and the
+  prefix is only kept out of what an upstream receives and sets. In a `Cookie` line that holds such a
+  cookie, the other pairs are kept as written and joined with `;`, and white space at the start of the
+  result is dropped; a line that holds none is not touched, and a `Cookie` header left with nothing is
+  removed.
+- **Upgrades** (`midway/gate/headers.go:127-152`): only a request whose single `Upgrade` header is `websocket`
+  is forwarded as an upgrade. Any other loses `Upgrade`, `HTTP2-Settings` and the matching `Connection` tokens
+  and is forwarded as a plain request.
+- **Upgraded connections end with what admitted them** (`midway/gate/upgrades.go:14-146`,
+  `midway/gate/exchange.go:170-188`): an open WebSocket is closed when the visitor's session expires, when the
+  configuration's lease ends, and when a refresh removes its route or changes its ID, host, `access`,
+  `cross_origin`, `paths`, `methods`, `geo`, `deny_anonymizers` or upstream transport (target, scheme,
+  `target_fqdn`, for https the mesh root, or a newly revoked serial of a certificate the route's upstream
+  connections were opened with, §3), or makes it unreadable. A change of `rate`, `jail`, `body_limit` or
+  `review_at` alone doesn't close it, nor does the revocation of an unrelated certificate. Ordinary requests in
+  progress are not cut short.
+- It sets, from the accepted TCP connection and the route only: `Forwarded: for=<ip>;proto=https;host=<host>`
+  (IPv6 written as `"[ip]"`), `X-Forwarded-For: <ip>`, `X-Forwarded-Host: <host>`, `X-Forwarded-Proto: https`,
+  `Midway-Client-IP: <ip>`, and `Midway-User: <username>` for `user` routes
+  (`midway/gate/headers.go:154-171`, `midway/gate/proxy.go:220-228`). These are set after the proxy's own
+  hop-by-hop processing, so a client can't remove them with `Connection`. Each is one value that replaces
+  whatever was there. `<ip>` is the address of the accepted connection (above), never a value from a header;
+  `<host>` is the route `host`; `<username>` is the `name` of the assertion the session was made from
+  (§5.1). `Midway-User` is present exactly on the requests of a `user` route, which all carry a valid
+  session; on a `public` route it is absent whatever the client sent. An upstream may trust these six
+  headers, and of the names in the list above only these, and only on connections from the gate node's mesh
+  address (04 has the packet filter that admits it).
+- Upstream `Set-Cookie` headers lose any `Domain` attribute (host-only cookies), and upstream cookies in
+  midway's namespace (as above, nameless ones included) are dropped (`midway/gate/headers.go:173-202`).
+- Of an upstream's `Clear-Site-Data` only the directives `"cache"`, `"storage"`, `"executionContexts"`,
+  `"clientHints"`, `"prefetchCache"` and `"prerenderCache"` are passed on (`"cookies"` and `"*"` would clear
+  every route's cookies); informational (1xx) responses lose `Set-Cookie` and `Clear-Site-Data`
+  (`midway/gate/headers.go:245-275`, `midway/gate/exchange.go:138-153`).
+- **Compression** (`midway/gate/compress.go:15-95`): on a `public` route with `compress`, a final response with
+  a status other than 204, 205, 206 and 304, no `Content-Encoding`, no `Content-Range`, no
+  `Cache-Control: no-transform`, a known length of at least 1024 bytes or an unknown length, and a type of
+  `text/*` (except `text/event-stream`), `application/json`, `application/javascript`, `application/xml`,
+  `*+json` or `*+xml` gets `Vary: Accept-Encoding`, and is gzip-encoded for a client whose `Accept-Encoding`
+  allows gzip. Then `Content-Length`, `Accept-Ranges` and digest headers are removed and a strong `ETag`
+  becomes a weak one. Never on `user` or `mesh` routes.
+- Upstream transport: 5 s dial timeout, 10 s TLS handshake timeout, response-header timeout as above (5 min
+  by default), TLS ≥ 1.2, TLS session resumption; kept across refreshes (§3) (`midway/gate/proxy.go:112-147`).
+
+**Errors and TLS:**
+
+- An upstream failure (including the header timeout) gives 502 `upstream unavailable`; a request cut for want
+  of a long wait gives 504 `upstream timeout` (`midway/gate/proxy.go:238-256`).
+- TLS: ACME TLS-ALPN-01 per route host and for `gate_domain`, or a static certificate via `--tls-cert/--tls-key`.
+  The names with a certificate follow the route table (a served route's name is requested when it appears and
+  no longer renewed once it is gone), all names share one ACME account, and a ClientHello whose server name is
+  not a host name is refused before any lookup (`midway/cmd/midway/main.go:221-243`,
+  `midway/cmd/midway/main.go:299-353,426-444`).
+- **Stored certificates of names without a route** (round-9; ACME only; `prune`,
+  `midway/cmd/midway/main.go:231-240,355-424`, `core/acme/manager.go:167-176`). Each name's certificate
+  chain and private key are one file in `<--data>/acme`, named after the name in lower case with `.pem`
+  added. After every configuration midway installs, and once at startup if it holds one, it looks at the
+  stored `.pem` files. One whose name is neither a route `host` of the configuration nor its `gate_domain`
+  gets an empty marker file next to it, `<file>.gone`, stamped with the current time. When a later look
+  finds a marker 24 hours old or older (`goneGrace`), the `.pem` and the marker are removed. A name that is
+  in the table again before then loses its marker and keeps its certificate, and the 24 hours start anew
+  should it leave again. Nothing is marked or removed while midway holds no configuration with a valid
+  `gate_domain`; the ACME account key (`acme-account.key`) is never removed; with `--tls-cert` there is
+  nothing to look at. So the certificate of a deleted route, or of every old name after `gate_domain`
+  changed (§2.4), leaves the gate's disk about a day after the name left the table, and a route taken away
+  and put back within the day needs no new certificate. Through `2b5e305` the files stayed.
+- HTTPS listener: TLS ≥ 1.2, `h2` and `http/1.1`, 10 s header timeout, 2 min idle timeout, HTTP/2 write-byte
+  timeout 60 s (`midway/cmd/midway/main.go:214`, `midway/cmd/midway/main.go:254-255`).
+- **Connection caps** (`midway/gate/conns.go:31-50`, `midway/gate/conns.go:159-233`,
+  `midway/cmd/midway/main.go:189-191,250-278`): the HTTPS listener holds at most `--max-conns` connections
+  (default 4096), at most `--max-conns-per-ip` (64) per client and `--max-conns-per-site` (256) per site; the
+  port 80 listener a quarter of `--max-conns` with the same per-client and per-site caps. The caps are applied
+  before the TLS handshake. A connection over a client's or a site's cap is closed on arrival. When the
+  listener is full, the longest-idle connection (no request yet, or between requests) of the client holding
+  the most is closed to make room, else the longest-idle of anyone. When none is idle, the connection busy
+  longest of the site holding the most is closed, provided that site holds more than its fair share (the cap
+  divided by the number of sites, the newcomer's counted) and the newcomer's site, with the newcomer, would
+  hold fewer than it; otherwise the new connection is closed. Clients behind one address (a NAT) share its 64.
+- Port 80 (`--http-listen`, default `:80`): it redirects (301) to `https://<host><URI>` only for a valid Host
+  (as in step 1) that is a route host or `gate_domain` and a canonical path (step 7); otherwise 400 or 404. It
+  has a 5 s header timeout, 10 s read and write timeouts, 30 s idle timeout and a 16 KiB header limit
+  (`midway/cmd/midway/main.go:261-276`, `midway/gate/gate.go:668-687`).
+
+**Command line:** `midway serve [--socket PATH] [--listen :443] [--http-listen :80] [--data /var/lib/midway]
+[--acme-directory URL] [--tls-cert FILE --tls-key FILE] [--refresh 30s] [--max-conns 4096] [--max-conns-per-ip 64]
+[--max-conns-per-site 256] [--max-websockets-per-site 64] [--upstream-header-timeout 5m]
+[--max-long-waits-per-site 64]`, `midway routes [--socket PATH]`, `midway version` (prints `midway <version>`)
+(`midway/cmd/midway/main.go:46-198`). `serve` refuses an `--upstream-header-timeout` under 1 s. `--refresh`
+is how often routes are fetched **at most** (§3, Refresh), and `midway routes` prints, after the table, one
+line `not served: "<host>": <reason>` for every route this version won't serve
+(`midway/cmd/midway/main.go:157-177`, `midway/gate/gate.go:310-358`): a `host` that is not a name directly
+under the gate domain, a `rate` or `jail` it can't read, or a `target_ip` that is not a private address
+(§2.2). Errors are printed as `midway: <err>`. A build made at the tag prints `midway v0.5.16`: the build
+scripts link `git describe --tags --always --dirty` into `core.Version` (`scripts/deploy-next.sh:48,138`,
+`scripts/release.sh:165,183`).
+
+### 7.1 Reference deployment (informative)
+
+How upstream runs midway on a host of its own (`deploy/midway.service`, `deploy/next/install-midway.sh`,
+`scripts/deploy-next.sh:60-80,131-147,209-227`; docs/deploy-next.md). None of it is on the wire, but a
+replacement gate or client put on a host by these files has to work under them.
+
+- **Not in the signed release.** The signed v0.5.16 manifest lists the client `subspace` alone, for
+  darwin/arm64, linux/amd64 and linux/arm64 (10). `midway` is built with the other binaries by
+  `scripts/deploy-next.sh build`, with the same toolchain and flags as a release, and reaches its host
+  through the deployment's own artifact store.
+- **Installer** (`install-midway.sh BUCKET VERSION CONTROL_HOST NAME`, run as root). From round-9 it takes
+  the artifact list `SHA256SUMS` only if its SHA-256 is the one the deploying machine passed in
+  `SUMS_SHA256` (else `midway: SHA256SUMS in the bucket is not the one that was built; nothing was
+  changed`), checks `linux-arm64/subspace`, `linux-arm64/midway` and `midway.service` against that list,
+  and stops unless `/var/lib/midway` is a mount point. It then creates group and user `midway` before the
+  daemon is installed (§3), keeps the binaries it replaces as `*.prev`, runs `subspace install`, installs
+  the unit, and adds the drop-in `IPAddressDeny=169.254.169.254 fd00:ec2::254`. On a host whose daemon is
+  already in the gate tranche it restarts `midway`. Otherwise it starts
+  `subspace up --server https://<CONTROL_HOST> --tranche gate --name <NAME>` and leaves the approval code in
+  `/var/log/midway-enroll.log`; `<NAME>` has to pass the rules for a new node name (00 §5.2; §2.5).
+- **Unit** (`deploy/midway.service`; from round-9 the installer installs this file as built and no longer
+  writes a unit of its own). It runs
+  `/usr/local/bin/midway serve -data /var/lib/midway -socket /var/run/subspace-gate.sock` as user and group
+  `midway`, after and wanting `network-online.target` and `subspace.service`, with `Restart=always`,
+  `RestartSec=2`, `StateDirectory=midway` (mode 0700), `UMask=0077` and `LimitNOFILE=65536`. Its only
+  capability is `CAP_NET_BIND_SERVICE`, its only address families are `AF_UNIX`, `AF_INET` and `AF_INET6`,
+  and the file system is read-only to it outside the state directory (`ProtectSystem=strict`,
+  `ProtectHome=yes`, `PrivateTmp=yes`, `PrivateDevices=yes`). It also sets `NoNewPrivileges`, `LimitCORE=0`,
+  `ProtectKernelTunables`, `ProtectKernelModules`, `ProtectKernelLogs`, `ProtectControlGroups`,
+  `ProtectClock`, `ProtectHostname`, `ProtectProc=invisible`, `RestrictNamespaces`, `RestrictRealtime`,
+  `RestrictSUIDSGID`, `LockPersonality`, `MemoryDenyWriteExecute`, `RemoveIPC`,
+  `SystemCallArchitectures=native` and `SystemCallFilter=@system-service` with
+  `SystemCallErrorNumber=EPERM`. A gate under this unit can use its listeners, the gate socket, the mesh,
+  its ACME directory and its state directory, and nothing else.
+
+## 8. Docs vs. code
+
+- docs/spec.md §3e and §10 ("midway") describe the gate as this chapter does, under the same names: `midway`,
+  `/midway/authorize`, `/_midway/callback`, the `__Host-mw_*` cookies and the `Midway-*` headers (§4, §5.4, §7).
+  They agree with the code that midway fetches its routes from the daemon's gate socket and never connects to
+  the coordinator (§3), that `mesh` routes and routes with a geo or anonymizer rule answer 403 (§7 steps 6 and
+  11), and that the commands are `serve`, `routes` and `version` (spec §5; §7). docs/deploy-next.md describes
+  how `deploy/next/install-midway.sh` installs it. The contract follows the code.
+- spec §3e ("Routes") states the three round-9 rules as the code has them: a route is proxied only to a
+  private address (else 503, and `midway routes` lists it as not served), the stored certificate and key of
+  a name are removed when it has had no route for a day, and `Zeropoint-*` headers and `__Host-zp_*` cookies
+  are stripped like midway's own and never set (§2.2, §7).
+- spec §3e ("Failure behavior") says that with the master down "Existing user sessions last until their TTL".
+  midway refuses everything, requests with a session included, once `lease_expires` passes (10 min after the
+  last configuration it received, where a session lasts 15), and closes open WebSockets then (§7 step 2;
+  `midway/gate/gate.go:562-564`).
+- spec §3e lists "a replay cache for assertion ids" for every access mode. The cache is in memory only, and
+  sessions are lost on a restart too, because the HMAC key is per process; a sign-in started before a restart
+  starts again (§9).
+- The spec's notes on sign-in (§3e access modes: the 401 for requests that are not navigations, the link page,
+  the click at `/midway/authorize`) and on the gate's limits (§10: rate, jail and strikes, header wait, long
+  waits, WebSockets per site, busy-connection eviction, revocation scoping, compression only on `public`
+  routes, the log line per sign-in, certificate renewal at the smaller of 30 days and a third of the lifetime)
+  agree with the code (§4, §7; `midway/gate/session.go:258`, `core/acme/manager.go:286`).
+
+## 9. Compatibility
+
+### 9.1 v0.6.0-next ↔ v0.5.16
+
+The names of §4 and §5 changed on both sides at once, and neither side accepts the other's (upstream:
+"master and midway upgrade together"). Per pair:
+
+| Coordinator | Gate | Public routes | `user` routes |
+|---|---|---|---|
+| v0.5.16 | v0.5.16 | work | work |
+| v0.5.16 | v0.6.0-next | work | **sign-in fails.** The gate follows `sign_in_url` to `/midway/authorize`, but the coordinator's page posts to `/_midway/callback`, which that gate does not treat as its callback (the POST is an ordinary request on the route and is refused like one: 404, 403 or 401, by the route's rules, §7), and the assertion is signed under a context that gate does not verify |
+| v0.6.0-next | v0.5.16 | work | **sign-in fails.** The coordinator's page posts to `/_zp/callback`, which this gate does not treat as its callback, and signs under the old context |
+
+- The gate configuration endpoint, `GateConfig`, the long-poll and the daemon's `gate` call are the same in
+  both releases, so a gate of either release gets its routes from a daemon and coordinator of either, and
+  public routes are served throughout. Only sign-in to `user` routes needs both sides on the same release.
+- A **client daemon** of either release works with a gate and a coordinator of either: it carries
+  `GateConfig` unchanged and takes no part in sign-in.
+- Sessions do not survive the gate's upgrade whatever the order: the session key is per process (below), and
+  the cookie's name changed. Browsers keep the old `__Host-zp_*` cookies until they expire (at most 15
+  minutes, §5.4); a v0.5.16 gate takes none of them for a session and cuts them out of what the upstream
+  receives (§7; a gate at `2b5e305` passed them to the upstream like any other cookie).
+- A sign-in a browser had under way through `/zp/authorize` when the coordinator was upgraded ends at the
+  mux's 404, or at `/home` when it was waiting at the sign-in page (`/zp/authorize` is no longer a `next`
+  target, 02 §8.4); bookmarks of `/zp/authorize?…` get the 404.
+- Reserved labels: a v0.5.16 coordinator refuses the name `midway` for nodes, tranches, routes and
+  groups, and accepts `zeropoint` (00 §5.2). **A gate node enrolled as `midway` under v0.6.0-next** (the name
+  the reference deployment gives it by default) keeps working until its row is next changed, and every
+  change of it is then refused, the one its certificate renewal makes included; rename it when the
+  coordinator is upgraded (00 §5.2, interop note; 13).
+- Everything in this section holds for any commit from `2b5e305` on in the place of v0.5.16: the names
+  changed between v0.6.0-next and `2b5e305`, and not since (§9.3).
+
+### 9.2 v0.5.14 and earlier
+
+v0.5.16 has **no compatibility with v0.5.14 and earlier**, the network before the redesign (00 §9.1).
+v0.5.15 and v0.5.16 are releases of the redesigned network, the one the v0.6.0-next contract described;
+"v0.5.x" in this chapter always means v0.5.14 and earlier. For the gate that means:
+
+- A gate host needs a `subspace` daemon of the redesigned network, enrolled in it: a v0.5.x daemon can't enroll
+  with or sync from a `master` (it pins an Ed25519 coordinator key where `master` has a 2727-byte sx1 key,
+  expects the TLS name `hyperspace.<mesh_domain>` instead of `master.<mesh_domain>`, and sends a 1184-byte
+  ML-KEM-768 static key where 1701-byte sx1 KEM keys are required; 03, 06).
+- The daemon's gate socket defaults to group `midway`: a `zeropoint` user (group `zeropoint`) can't open it
+  unless the daemon is started with `-gate-group zeropoint`.
+- Upstreams that trust `Zeropoint-User` or `Zeropoint-Client-IP` MUST switch to `Midway-User` and
+  `Midway-Client-IP`: midway doesn't set the old names. From round-9 it strips them from client requests
+  again, so an upstream still reading them finds no user and no address; behind a gate of v0.6.0-next or of
+  `2b5e305`, which passed them on, such an upstream took the client's word (§9.3).
+
+What did not change, so the code paths for it are still live: the gate socket protocol and `GateConfig`,
+`GateConfigRequest` and assertion formats are those of v0.5.12. The fallbacks in them remain and a replacement
+MUST keep them working: the coordinator answers a request without `known_version` and `lease_expires` at once;
+the daemon answers a `gate` without `known_version` at once; midway, given no `callback_origin`, accepts
+`Origin: null`, no `Origin` or the origin of `sign_in_url` (§5.4); a gate that sends no `Referer` simply costs
+its users a click at `/midway/authorize` (§4).
+
+Other behavior a peer may notice:
+
+- **State cookie:** a sign-in started before a midway restart or upgrade fails with `sign-in state mismatch`
+  (the key is per process, as for sessions); starting again works.
+- **421:** a client that sends requests for several route names over one connection (HTTP/2 connection reuse
+  under a wildcard certificate) gets 421 for the names other than the SNI one; browsers retry on a new
+  connection. Non-browser clients that don't must open one connection per name.
+- **Host header:** midway refuses (400) requests whose `Host` carries a port other than its listener's, and
+  always sends the route host upstream; upstreams that relied on seeing another `Host` (e.g. with a port) see
+  the plain route name.
+
+### 9.3 `2b5e305`, round-9 and v0.5.15 ↔ v0.5.16
+
+Every commit from `2b5e305` on has the names of §4 and §5, so a coordinator, a gate and a client daemon of
+any of them work together, sign-in to `user` routes included. `midway/` did not change after round-9: a gate
+built at round-9, at v0.5.15 or at v0.5.16 behaves the same. What a mixed deployment shows:
+
+| Pair | What happens |
+|---|---|
+| Gate at `2b5e305`, coordinator and daemon at v0.5.16 | Works. That gate passes client-sent `Zeropoint-*` headers and `__Host-zp_*` cookies to upstreams and lets upstreams set such cookies, dials whatever `target_ip` a route names, and keeps the stored certificates of names without a route. None of the three depends on the coordinator |
+| Gate at v0.5.16, coordinator at `2b5e305` | Works. Every `target_ip` that coordinator sends is a mesh address, so a private one. It has no renames by owners; an admin's rename looks the same to the gate (§2.5) |
+| Gate at v0.5.16 started on the data directory of a gate at `2b5e305` | With its first configuration it marks the stored certificates of names without a route, and removes them 24 hours later (§7). Sessions and sign-ins under way end with the restart, as with every restart (§9.2, state cookie) |
+| Client daemon of one, coordinator or gate of another | Works: the `gate` call, the gate endpoint and `GateConfig` are the same in all of them. A daemon before v0.5.15 has no `rename` command, which the owner of a gate host could not use anyway (§2.5) |
+| A request body over 1 MiB at the gate endpoint | 400 from a coordinator from round-9 on; one at `2b5e305` answers by the first 1 MiB (400 unless that much decodes). No upstream daemon sends one (§2) |
+
+- **Upstream applications** see the difference between the gates in one place. Behind a gate at `2b5e305`
+  (or v0.6.0-next) a `Zeropoint-*` request header is whatever the client sent; behind a gate from round-9 on
+  there is none. An upstream MUST NOT trust `Zeropoint-*` behind either, and behind the newer one it has
+  nothing to read there.
+- **`__Host-zp_*` cookies.** An upstream that set a cookie under that prefix through a gate at `2b5e305` no
+  longer gets it back, and can no longer set it, once the gate is at round-9 or later.
+- **Node names.** A coordinator from round-9 on refuses a new node name that is a top-level domain's label.
+  Nodes that got such a name from an earlier coordinator keep it, and routes to them are served as before
+  (§2.5).
+
+## 10. Open questions
+
+- `GateRoute.extra` is defined but never populated. Its intended keys are unknown.
+- (Resolved) Route host matching in `/midway/authorize` is case-sensitive, while midway lowercases incoming `Host`.
+  This cannot disagree: route labels pass `validate.Label` (lowercase letters, digits, inner
+  hyphens only, `core/model/model.go:691`, `core/validate/validate.go:64-94`) and `gate_domain` passes
+  `validate.Domain` (every label lowercase, `core/validate/validate.go:115-132`; `master config set gate_domain`
+  lowercases its argument first). A coordinator MUST keep both lowercase. The top-level-domain rule of
+  round-9 (`validate.NodeName`, `core/validate/validate.go:32-46`, `core/validate/tld.go`) is for node names
+  only: a route label such as `com` or `app` is still a valid `host`, and a gate MUST serve it.
+- `midway/doc.go` describes midway as "the inbound reverse proxy and exit node of the new design", but at
+  v0.5.16 exit nodes are implemented in the client daemon (05 §12, 13), and nothing in `midway/` forwards
+  internet traffic. Whether the exit role will move into midway is not pinned down.
