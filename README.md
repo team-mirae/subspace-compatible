@@ -25,7 +25,8 @@ release; a new release gets a new directory, with its changes summarized in its 
 
 | Version | Status | Source commit | Directory |
 |---|---|---|---|
-| v0.5.17 | Released (signed manifest, 2026-12-17): round-10 fixes (clock-safe key ages and InitAuth times, punch rounds, relay and path choice), build versions counted as their release, nodes keep a reserved name they hold — **latest** | `3819414` (tag `v0.5.17`) | [`versions/v0.5.17/`](versions/v0.5.17/) |
+| v0.5.18 | Released (signed manifest, 2026-12-21): round-11 fixes (peers' keys pinned by node id, the exit chosen by node id and held to the tunnel by a packet filter, keyx hardening), release provenance (the manifest names its commit and toolchain; an older manifest is refused), coordinator rules for reported endpoints and freed names, map building only for changes that show; four new optional fields, no wire format changed — **latest** | `531a0a2` (tag `v0.5.18`) | [`versions/v0.5.18/`](versions/v0.5.18/) |
+| v0.5.17 | Released (signed manifest, 2026-12-17): round-10 fixes (clock-safe key ages and InitAuth times, punch rounds, relay and path choice), build versions counted as their release, nodes keep a reserved name they hold | `3819414` (tag `v0.5.17`) | [`versions/v0.5.17/`](versions/v0.5.17/) |
 | v0.5.16 | Released (signed manifest, 2026-12-12): the first signed release of the redesigned network (same network as v0.6.0-next; **not compatible with v0.5.14 and earlier**) | `8b04653` (tag `v0.5.16`) | [`versions/v0.5.16/`](versions/v0.5.16/) |
 | v0.6.0-next | Branch `next`, deployed as a new network; no tag, no signed manifest; **not compatible with v0.5.14 and earlier** | `fded081` | [`versions/v0.6.0-next/`](versions/v0.6.0-next/) |
 | v0.5.12 | Released (signed manifest, 2026-12-05) | `c0f35a3` (tag `v0.5.12` is `c0ef990` upstream) | [`versions/v0.5.12/`](versions/v0.5.12/) |
@@ -52,7 +53,7 @@ crypto suite and the keyx exchange); its change summary also covers v0.5.13 and 
 have no contract of their own. v0.5.16 is a release of that same network: the redesign is now
 upstream's `main` and continues the v0.5 numbering (tags `v0.5.15` and `v0.5.16`), so v0.5.16 is
 newer than v0.6.0-next despite its number. Its change summary covers everything since
-v0.6.0-next, including v0.5.15, which has no contract of its own. v0.5.17 is the next release of the same network; its change summary covers the six commits since v0.5.16. v0.5.1 – v0.5.9 have no contract of their own; the v0.5.10 contract's change summary covers
+v0.6.0-next, including v0.5.15, which has no contract of its own. v0.5.17 is the next release of the same network; its change summary covers the six commits since v0.5.16. v0.5.18 follows it; its change summary covers the 65 commits since v0.5.17. v0.5.1 – v0.5.9 have no contract of their own; the v0.5.10 contract's change summary covers
 every change since v0.5.0, by the release it arrived in. v0.3.0 – v0.3.2 were released without a contract; the v0.3.3 contract covers every change since
 v0.2.1. Earlier releases (v0.1.0 – v0.1.4) predate relays and are not specified here; where v0.2.0
 behaves differently toward peers running them, the v0.2.0 documents say so.
