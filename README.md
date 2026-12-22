@@ -13,7 +13,7 @@ yourself: every wire format, API, signature and timing rule, release by release,
 It is written so that someone with these documents and nothing else, person or agent, can build one
 part of subspace and have it work with the real other parts of the same release.
 
-**Current release: [v0.5.19](versions/v0.5.19/).** Start with its [README](versions/v0.5.19/README.md).
+**Current release: [v0.5.20](versions/v0.5.20/).** Start with its [README](versions/v0.5.20/README.md).
 
 ## What it covers
 
@@ -60,7 +60,8 @@ works with them too, except between coordinator and gate.
 
 | Version | Released | Upstream commit | In short |
 |---|---|---|---|
-| [**v0.5.19**](versions/v0.5.19/) | 2026-12-22 | `90cb22d` | Less traffic, through five optional formats: maps and updates sent as changes, sealed key-exchange fragments, the exchange on WireGuard's own path, compact relay deliveries |
+| [**v0.5.20**](versions/v0.5.20/) | 2026-12-22 | `6e1fb4a` | Nothing new on the wire. A full store of peers' keys never forgets a peer of the map it is taking |
+| [v0.5.19](versions/v0.5.19/) | 2026-12-22 | `90cb22d` | Less traffic, through five optional formats: maps and updates sent as changes, sealed key-exchange fragments, the exchange on WireGuard's own path, compact relay deliveries |
 | [v0.5.18](versions/v0.5.18/) | 2026-12-21 | `531a0a2` | Clients remember their peers' keys; release manifests name their commit and toolchain |
 | [v0.5.17](versions/v0.5.17/) | 2026-12-17 | `3819414` | Key ages that survive clock changes; better path and relay choice |
 | [v0.5.16](versions/v0.5.16/) | 2026-12-12 | `8b04653` | First signed release of this network; relayed peers can ask for a direct path |
@@ -112,8 +113,8 @@ both repositories side by side and check out that release's commit:
 ```sh
 git clone https://github.com/team-mirae/subspace
 git clone https://github.com/team-mirae/subspace-compatible
-git -C subspace checkout v0.5.19
-cd subspace-compatible/versions/v0.5.19/vectors/keyx
+git -C subspace checkout v0.5.20
+cd subspace-compatible/versions/v0.5.20/vectors/keyx
 go run . | diff - expected-output.txt
 ```
 
