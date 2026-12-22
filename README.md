@@ -1,7 +1,7 @@
 <!-- SPDX-License-Identifier: BSD-2-Clause -->
 # subspace-compatible
 
-Formal interface and API contract for **subspace**, a clean-room mesh VPN (WireGuard with a
+Formal interface and API contract for [**subspace**](https://github.com/team-mirae/subspace), a clean-room mesh VPN (WireGuard with a
 post-quantum PSK layer, internal PKI, tranche-based trust zones, hardware-key sign-in,
 identity-based SSH, tranche-scoped relays, and an inbound gate).
 
@@ -49,6 +49,32 @@ release; a new release gets a new directory, with its changes summarized in its 
 | v0.2.1 | Released (signed manifest, 2026-11-20) | `0193685` | [`versions/v0.2.1/`](versions/v0.2.1/) |
 | v0.2.0 | Released (signed manifest, 2026-11-20) | `48b692a` | [`versions/v0.2.0/`](versions/v0.2.0/) |
 
+**Commits up to v0.5.12.** Upstream's history was rewritten once after those contracts were written,
+to take a few addresses and ids out of it, so the commits they name are no longer there. These took their
+places. Only values inside lines changed, so the `path/file.go:LINE` citations still hold.
+
+| Version | Commit in the contract | Commit upstream now |
+|---|---|---|
+| v0.5.12 | `c0f35a3` | `c0ef990` (tag `v0.5.12`) |
+| v0.5.11 | `133602a` | `ad0e22a` (tag `v0.5.11`) |
+| v0.5.10 | `c1d59c4` | `9bb1fc8` (tag `v0.5.10`) |
+| v0.5.8 | `f90ed2f` | `cef4deb` (tag `v0.5.8`) |
+| v0.5.7 | `a622154` | `a0ee92a` |
+| v0.5.6 | `8f16cec` | `17f6c21` |
+| v0.5.5 | `583c9d5` | `b458153` |
+| v0.5.4 | `7ba3c31` | `24922d7` |
+| v0.5.3 | `a84d63c` | `fc31b76` |
+| v0.5.2 | `c439d83` | `a3fafeb` |
+| v0.5.1 | `1247cf2` | `4edacc3` |
+| (`v0.5.1+syncfix.1873261`) | `1873261` | `1f825bc` |
+| v0.5.0 | `9ecae3c` | `d28d5fa` |
+| v0.4.2 | `9022e51` | `08ba72e` |
+| v0.4.1 | `4d703c0` | `55ff7b1` |
+| v0.4.0 | `d34ab5b` | `a5ee290` |
+| v0.3.3 | `b5a5b7a` | `1422fe4` |
+| v0.2.1 | `0193685` | `bf37108` |
+| v0.2.0 | `48b692a` | `6b52a44` |
+
 v0.6.0-next is the redesign on upstream branch `next` (coordinator `master`, gate `midway`, the sx1
 crypto suite and the keyx exchange); its change summary also covers v0.5.13 and v0.5.14, which
 have no contract of their own. v0.5.16 is a release of that same network: the redesign is now
@@ -69,6 +95,20 @@ behaves differently toward peers running them, the v0.2.0 documents say so.
   compatible implementation must match or tolerate.
 - Source citations (`path/file.go:LINE`) refer to the upstream tree at the commit listed for that
   version.
+
+## Running the test vectors
+
+Each `versions/<version>/vectors/<name>/` has its input, an `expected-output.txt` or both, so an
+implementation can be compared without any other code. The Go programs there make the output again
+from upstream's packages. For that, clone
+[subspace](https://github.com/team-mirae/subspace) beside this repository, as `../subspace`, check
+out the version's commit, and run `go run .` in the vector's directory.
+
+## Reporting problems
+
+An error or a gap in the contract: open an issue here. A security problem, in the contract or in an
+implementation: report it privately, as subspace's
+[`SECURITY.md`](https://github.com/team-mirae/subspace/blob/main/SECURITY.md) says.
 
 ## License
 
