@@ -171,7 +171,7 @@ Set at `hyperspace init` and stored in the coordinator's store (`core/validate/v
 | `webauthn_rp_id` | `-rp-id` (= `control_host`) | WebAuthn relying-party ID |
 | `mesh_domain` | `-mesh-domain` (`mesh.example.net`) | internal DNS suffix; root CA name constraint |
 | `mesh_cidr` | `-mesh-cidr` (required, comma-separated) | mesh address space |
-| `gate_domain` | `-gate-domain` (`zeropoint.teammirae.dev`) | public zone for zeropoint routes |
+| `gate_domain` | `-gate-domain` (`gate.example.net`) | public zone for zeropoint routes |
 | `relay_domain` | `hyperspace config set relay_domain <d>` (unset) | zone for relay endpoint names; omitempty |
 
 `Deployment.Check` (`core/validate/validate.go:86-137`) — the coordinator MUST refuse a
