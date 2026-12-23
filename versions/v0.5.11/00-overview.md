@@ -174,9 +174,9 @@ Set at `hyperspace init` and stored in the coordinator's store (`core/validate/v
 
 | Variable (JSON) | Init flag (default) | Meaning |
 |---|---|---|
-| `control_host` | `-control-host` (`hyperspace.teammirae.dev`) | public hostname of the coordinator (web UI, enrollment, node API); coordinator origin is `https://<control_host>` |
+| `control_host` | `-control-host` (`control.example.net`) | public hostname of the coordinator (web UI, enrollment, node API); coordinator origin is `https://<control_host>` |
 | `webauthn_rp_id` | `-rp-id` (= `control_host`) | WebAuthn relying-party ID |
-| `mesh_domain` | `-mesh-domain` (`subspace.teammirae.dev`) | internal DNS suffix; root CA name constraint |
+| `mesh_domain` | `-mesh-domain` (`mesh.example.net`) | internal DNS suffix; root CA name constraint |
 | `mesh_cidr` | `-mesh-cidr` (required, comma-separated) | mesh address space |
 | `gate_domain` | `-gate-domain` (`zeropoint.teammirae.dev`) | public zone for zeropoint routes |
 | `relay_domain` | `hyperspace config set relay_domain <d>` (unset) | zone for relay endpoint names; omitempty |
@@ -223,7 +223,7 @@ keep it ([02 §3.4](02-enrollment-and-web.md), [13 §13.2.8](13-coordinator-inte
 
 **Domain** (`core/validate/validate.go:84-101`): 1–253 bytes, no trailing dot, at least two
 dot-separated labels, each of which passes Label **or** is a reserved label (so
-`subspace.teammirae.dev` is valid).
+`mesh.example.net` is valid).
 **Interop note:** the reserved-label exemption is case-insensitive while Label is lowercase-only,
 so e.g. `WWW.example.net` and `_zp.example.net` pass Domain.
 
