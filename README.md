@@ -13,7 +13,7 @@ yourself: every wire format, API, signature and timing rule, release by release,
 It is written so that someone with these documents and nothing else, person or agent, can build one
 part of subspace and have it work with the real other parts of the same release.
 
-**Current release: [v0.5.22](versions/v0.5.22/).** Start with its [README](versions/v0.5.22/README.md).
+**Current release: [v0.6.0](versions/v0.6.0/).** Start with its [README](versions/v0.6.0/README.md).
 
 ## What it covers
 
@@ -60,14 +60,15 @@ works with them too, except between coordinator and gate.
 
 | Version | Released | Upstream commit | In short |
 |---|---|---|---|
-| [**v0.5.22**](versions/v0.5.22/) | 2026-12-23 | `3447d07` | Nothing new on the wire. Tighter limits on what a connection, a node and an owner may ask of the coordinator; a peer whose clock was ahead is heard as soon as it is right; a node stays held to its exit while its daemon restarts |
+| [**v0.6.0**](versions/v0.6.0/) | 2026-12-25 | `3724ec6` | Nothing new on the wire. Clients leave a silent relay within seconds, and relayed pairs start at the relay; tighter bounds on what one sender can hold; a coordinator that stops ends its long polls at once; backups and restores that are whole or not there |
+| [v0.5.22](versions/v0.5.22/) | 2026-12-23 | `3447d07` | Nothing new on the wire. Tighter limits on what a connection, a node and an owner may ask of the coordinator; a peer whose clock was ahead is heard as soon as it is right; a node stays held to its exit while its daemon restarts |
 | [v0.5.21](versions/v0.5.21/) | 2026-12-23 | `70205de` | Nothing new on the wire. Nodes date the messages they send each other by the coordinator's clock; limits on certificates and on an exit's clients; stricter checks around SSH, updates and the key exchange |
 | [v0.5.20](versions/v0.5.20/) | 2026-12-22 | `6e1fb4a` | Nothing new on the wire. A full store of peers' keys never forgets a peer of the map it is taking |
 | [v0.5.19](versions/v0.5.19/) | 2026-12-22 | `90cb22d` | Less traffic, through five optional formats: maps and updates sent as changes, sealed key-exchange fragments, the exchange on WireGuard's own path, compact relay deliveries |
 | [v0.5.18](versions/v0.5.18/) | 2026-12-21 | `531a0a2` | Clients remember their peers' keys; release manifests name their commit and toolchain |
 | [v0.5.17](versions/v0.5.17/) | 2026-12-17 | `3819414` | Key ages that survive clock changes; better path and relay choice |
 | [v0.5.16](versions/v0.5.16/) | 2026-12-12 | `8b04653` | First signed release of this network; relayed peers can ask for a direct path |
-| [v0.6.0-next](versions/v0.6.0-next/) | not released | `fded081` | The redesign as first deployed. Older than v0.5.16, despite its number |
+| [v0.6.0-next](versions/v0.6.0-next/) | not released | `fded081` | The redesign as first deployed. Older than v0.5.16, despite its number, and not a preview of v0.6.0 |
 
 v0.5.15 has no contract of its own; v0.5.16's covers it.
 
@@ -115,12 +116,12 @@ both repositories side by side and check out that release's commit:
 ```sh
 git clone https://github.com/team-mirae/subspace
 git clone https://github.com/team-mirae/subspace-compatible
-git -C subspace checkout v0.5.22
-cd subspace-compatible/versions/v0.5.22/vectors/keyx
+git -C subspace checkout v0.6.0
+cd subspace-compatible/versions/v0.6.0/vectors/keyx
 go run . | diff - expected-output.txt
 ```
 
-`vectors/release/` is a release's signed manifest and its signatures, and has no program.
+`vectors/release/` is a release's signed manifest and its signatures, and has no program. In v0.6.0 it is still that of v0.5.22.
 
 ## Reporting problems
 
